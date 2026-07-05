@@ -1,0 +1,9 @@
+services:
+  gleichtakt:
+    build: .
+    container_name: gleichtakt
+    restart: unless-stopped
+    ports:
+      - "8090:8080"   # adjust host port to whatever is free on your server
+    environment:
+      - PORT=8080

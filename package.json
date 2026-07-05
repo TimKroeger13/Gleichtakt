@@ -1,0 +1,15 @@
+{
+  "name": "gleichtakt",
+  "version": "1.0.0",
+  "description": "Watch pixeldrain videos in perfect sync with a friend",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
