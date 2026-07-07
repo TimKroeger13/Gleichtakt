@@ -118,6 +118,28 @@ and per API docs `seekTo()` from CUED *starts playback*, so `seek()` re-pauses
 when the engine believes we're paused. (Html5 keeps the simpler reactive path —
 `el.play()` returns a rejecting promise, no misread.)
 
+**Backward seeks (the "can only seek forward" bug).** A user scrub moves
+`getCurrentTime()` the moment the drag lands, while the player is still
+BUFFERING toward it — but the poll's jump detector originally only looked at
+PLAYING/PAUSED states, so it absorbed the new position silently during the
+BUFFERING tick. Backward jumps were never broadcast; drift correction ("behind
+catches up") then dragged the seeker forward to the furthest player again.
+Forward seeks appeared to work only because the same correction dragged the
+*peer* forward. Fixes: (1) jump detection includes BUFFERING; (2) stale
+in-flight drift reports are dropped in `onPeerReport` when
+`msg.atServer < S.lastPlay.executeAt` (a report sampled before the current play
+epoch describes the pre-seek position); (3) `seek()` calls `stopCatch()` so a
+running 1.25× catch-up never keeps chasing the pre-seek target. Verified with
+the two-browser harness (scratchpad `repro-seek.cjs`): backward scrub → both
+land at the target, 0–10 ms drift, no yank.
+
+**Fall-in-line instead of restart.** A user play while the room is already
+running (`S.lastPlay` set) means "let me in", not "restart everyone": the
+client seeks to `lastPlay.mediaTime + elapsed` and does NOT broadcast. This is
+also the Brave rescue path — pressing the player's own ▶ gives the iframe its
+own activation (sound works from then on) and lands in sync without touching
+the peer (verified: `repro-rescue.cjs`).
+
 Not yet done: **playlist enumeration** (needs the Data API key, or reading
 `getPlaylist()` off the IFrame player) — a playlist URL currently syncs just the
 `v=` video. Room key for YouTube is `SHA-256("yt:{videoId}")`.

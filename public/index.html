@@ -511,8 +511,13 @@ async function createYouTubePlayer(firstVideoId) {
     const dtWall = (wall - pollLastWall) / 1000;
     const expected = pollLastT + dtWall * (st === St.PLAYING ? curRate : 0);
     const jump = t - expected;
-    if (st === St.PLAYING && Math.abs(jump) > YT_SEEK_JUMP_S) {
-      if (!sq.eat("seek")) { stopCatch(); api.onUserSeek(t, false); }   // abrupt jump = user scrub
+    /* User scrubs must be caught in BUFFERING too: a scrub moves currentTime
+       the moment the drag lands, while the player is still buffering toward
+       it. Watching only PLAYING absorbed the new position silently — backward
+       jumps were never broadcast, and drift correction then dragged everyone
+       forward to the furthest player again ("can only seek forward" bug). */
+    if ((st === St.PLAYING || st === St.BUFFERING) && Math.abs(jump) > YT_SEEK_JUMP_S) {
+      if (!sq.eat("seek")) { stopCatch(); api.onUserSeek(t, !wantPlaying); }   // abrupt jump = user scrub
       stallAccum = 0;
     } else if (st === St.PAUSED && Math.abs(t - pollLastT) > YT_SEEK_JUMP_S) {
       if (!sq.eat("seek")) api.onUserSeek(t, true);                     // scrub while paused (YT has no seeked event)
@@ -575,6 +580,7 @@ async function createYouTubePlayer(firstVideoId) {
     },
     seek(t) {
       lastSeekAt = Date.now(); sq.arm("seek");
+      stopCatch();                       // a seek starts a fresh epoch — never keep chasing the old target
       const st = yt.getPlayerState();
       if (!wantPlaying && (st === St.CUED || st === St.UNSTARTED || st === St.ENDED)) {
         /* Per API docs, seekTo from these states STARTS playback — and racing a
@@ -993,6 +999,10 @@ setInterval(() => {
 
 function onPeerReport(msg) {
   if (!player || !msg.playing || player.paused()) return;
+  // A report sampled before the current play epoch (e.g. in flight during a
+  // backward seek) describes the OLD position — correcting toward it would
+  // yank us right back. Drop it; a fresh one arrives within 2 s.
+  if (S.lastPlay && msg.atServer < S.lastPlay.executeAt) return;
   const expectedPeerNow = msg.mediaTime + (srvNow() - msg.atServer) / 1000;
   const diff = expectedPeerNow - player.time();       // >0 → I'm behind
   updateMeter(diff);
