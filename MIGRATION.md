@@ -62,6 +62,88 @@ Browser A ──┐                        ┌── Browser B
 - Caveat: heavily-downloaded files can hit a bandwidth limit that demands a
   captcha for anonymous downloads → video simply won't load. Rare for 2 users.
 
+### YouTube support (added on `feature/youtube-support`)
+
+The sync engine is player-agnostic (it deals only in seconds + server time).
+Concrete players sit behind a small **adapter** in `public/index.html`:
+
+- `Html5Player(el)` — the pixeldrain path; behaviour identical to the original
+  (`<video>`, fine `playbackRate` nudging, conductor holds / non-conductor corrects).
+- `createYouTubePlayer(id)` — YouTube IFrame API. Loaded lazily only when a
+  YouTube link is used (`https://www.youtube.com/iframe_api`, so any site CSP
+  must allow youtube.com; our Node server sets none). Titles come from a small
+  server proxy `/api/youtube/oembed/:id` (oEmbed has no CORS for us).
+
+Each adapter turns *user* actions into engine callbacks
+(`onUserPlay/Pause/Seek/Stall`) and swallows its own programmatic actions via a
+per-adapter squelch. The WebSocket protocol below is **unchanged** — YouTube
+rides the exact same messages, so `test-sync.js` still applies as-is.
+
+**YouTube drift strategy (deliberately different from html5).** YouTube can only
+change speed in coarse steps (0.25/0.5/1/1.25/…) and slowing down is jarring, so
+it uses a *single lever*: whoever is BEHIND speeds up to the smallest available
+rate > 1 (usually 1.25×) to catch the peer; whoever is ahead just holds at 1×.
+A local 250 ms ticker drops the catcher back to 1× the instant it reaches the
+peer (no overshoot waiting for the 2 s report). Big gap (> `YT_HARD_SEEK_S`) →
+one hard seek. No conductor role needed — the antisymmetry of "behind catches,
+ahead holds" prevents mutual chasing. YouTube has no native `seeked`/`waiting`
+events, so a 250 ms poll detects user scrubs (abrupt currentTime jump) and
+**ads/stalls** (content time frozen while we expect playback → reuses the synced
+`reason:"buffer"` pause: one side stalls, both pause, press play to resume).
+Constants: `YT_CATCHUP_MIN_S`, `YT_CATCHUP_STOP_S`, `YT_HARD_SEEK_S`,
+`YT_SEEK_JUMP_S`, `YT_STALL_S`.
+
+**Autoplay on the receiver (important — this bit us three times).** Browsers
+allow a programmatic `seekTo()` without a user gesture but **block programmatic
+play** on a player the viewer hasn't touched. Exact symptom: "stop syncs, play
+only starts locally". Three defense layers, all needed:
+
+1. **`allow="autoplay"` on the iframe at load time.** The Permissions Policy
+   that delegates the page's autoplay right into the cross-origin YT frame.
+   We build the iframe ourselves (`embed/…?enablejsapi=1&origin=…` + `allow=`)
+   and hand it to `YT.Player` — the API's own div-replacement iframe can't be
+   trusted to carry it. Without this, even *muted* play is blocked.
+2. **Muted start** when this client has no sound gesture yet (`soundOk=false`,
+   i.e. the receiver) — muted autoplay passes in Chrome-likes; a soft
+   "🔊 Tap to turn on sound" prompt unmutes (`unblock()`).
+3. **Verified start + real click.** Brave (and hardened setups) block even
+   muted autoplay. 800 ms after every `play()` we check the player actually
+   reached PLAYING/BUFFERING; if not → hard overlay "▶ Click to start
+   watching". That click is a genuine user gesture, and the handler seeks to
+   `S.lastPlay.mediaTime + elapsed` first, so a late click still lands in sync.
+
+Related traps fixed alongside: a blocked play settles into `PAUSED`, which the
+state handler must not misread as a user pause (1.5 s grace after play/seek);
+and per API docs `seekTo()` from CUED *starts playback*, so `seek()` re-pauses
+when the engine believes we're paused. (Html5 keeps the simpler reactive path —
+`el.play()` returns a rejecting promise, no misread.)
+
+**Backward seeks (the "can only seek forward" bug).** A user scrub moves
+`getCurrentTime()` the moment the drag lands, while the player is still
+BUFFERING toward it — but the poll's jump detector originally only looked at
+PLAYING/PAUSED states, so it absorbed the new position silently during the
+BUFFERING tick. Backward jumps were never broadcast; drift correction ("behind
+catches up") then dragged the seeker forward to the furthest player again.
+Forward seeks appeared to work only because the same correction dragged the
+*peer* forward. Fixes: (1) jump detection includes BUFFERING; (2) stale
+in-flight drift reports are dropped in `onPeerReport` when
+`msg.atServer < S.lastPlay.executeAt` (a report sampled before the current play
+epoch describes the pre-seek position); (3) `seek()` calls `stopCatch()` so a
+running 1.25× catch-up never keeps chasing the pre-seek target. Verified with
+the two-browser harness (scratchpad `repro-seek.cjs`): backward scrub → both
+land at the target, 0–10 ms drift, no yank.
+
+**Fall-in-line instead of restart.** A user play while the room is already
+running (`S.lastPlay` set) means "let me in", not "restart everyone": the
+client seeks to `lastPlay.mediaTime + elapsed` and does NOT broadcast. This is
+also the Brave rescue path — pressing the player's own ▶ gives the iframe its
+own activation (sound works from then on) and lands in sync without touching
+the peer (verified: `repro-rescue.cjs`).
+
+Not yet done: **playlist enumeration** (needs the Data API key, or reading
+`getPlaylist()` off the IFrame player) — a playlist URL currently syncs just the
+`v=` video. Room key for YouTube is `SHA-256("yt:{videoId}")`.
+
 ### WebSocket protocol (all messages JSON)
 
 | Type | Direction | Payload | Notes |

@@ -1,7 +1,9 @@
 # Gleichtakt
 
-Watch pixeldrain videos in sync with a friend. Play, pause, and seek are
-mirrored between browsers with millisecond-level drift correction.
+Watch **pixeldrain** videos or **YouTube** videos in sync with a friend. Play,
+pause, and seek are mirrored between browsers with drift correction. Just paste
+a `pixeldrain.net/l/…` / `/u/…` link or a `youtube.com/watch?v=…` (or `youtu.be/…`)
+link — the same link puts you both in the same room.
 
 ## Test it locally (solo)
 

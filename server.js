@@ -52,6 +52,28 @@ async function proxyPixeldrain(res, apiPath) {
   }
 }
 
+/* Fetch a YouTube video's title via its public oEmbed endpoint. Proxied
+ * server-side because oEmbed doesn't send CORS headers for arbitrary origins.
+ * Purely cosmetic (nicer episode label) — the player works without it. */
+async function proxyOembed(res, videoId) {
+  try {
+    const target = 'https://www.youtube.com/oembed?format=json&url=' +
+      encodeURIComponent('https://www.youtube.com/watch?v=' + videoId);
+    const upstream = await fetch(target, {
+      headers: { 'User-Agent': 'Gleichtakt/1.0 (private watch-together tool)' },
+    });
+    const body = await upstream.text();
+    res.writeHead(upstream.status, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+  } catch (err) {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'oEmbed fetch failed: ' + err.message }));
+  }
+}
+
 /* Stream the raw video through us. A server-side fetch carries no Referer and
  * no Sec-Fetch-* headers, so pixeldrain's embed/hotlink guard never trips —
  * unlike a browser <video> pointed straight at pixeldrain, which gets a 403
@@ -101,6 +123,9 @@ const server = http.createServer((req, res) => {
   }
   if ((m = url.pathname.match(/^\/api\/pixeldrain\/stream\/([A-Za-z0-9_-]{1,32})$/))) {
     return proxyStream(req, res, m[1]);
+  }
+  if ((m = url.pathname.match(/^\/api\/youtube\/oembed\/([A-Za-z0-9_-]{1,20})$/))) {
+    return proxyOembed(res, m[1]);
   }
 
   // --- static files ---
