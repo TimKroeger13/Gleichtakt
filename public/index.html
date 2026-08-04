@@ -111,9 +111,9 @@
   .stage { min-width: 0; }
   .screenbox { position: relative; background: var(--screen); border-radius: 8px; overflow: hidden; border: 1px solid var(--panel-edge); }
   video { display: block; width: 100%; max-height: 72vh; background: #000; }
-  #ytwrap { display: none; width: 100%; aspect-ratio: 16 / 9; max-height: 72vh; background: #000; }
-  #ytwrap.on { display: block; }
-  #ytwrap iframe, #ytplayer { width: 100%; height: 100%; border: 0; display: block; }
+  #ytwrap, #filmoWrap { display: none; width: 100%; aspect-ratio: 16 / 9; max-height: 72vh; background: #000; }
+  #ytwrap.on, #filmoWrap.on { display: block; }
+  #ytwrap iframe, #ytplayer, #filmoFrame { width: 100%; height: 100%; border: 0; display: block; }
   #gestureOverlay {
     position: absolute; inset: 0; display: none;
     align-items: center; justify-content: center;
@@ -205,7 +205,7 @@
   <p class="tag">watch together, 10000 km apart</p>
   <div class="field">
     <label for="srcInput">Video link</label>
-    <input id="srcInput" placeholder="pixeldrain.net/l/…   or   youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
+    <input id="srcInput" placeholder="pixeldrain.net/l/…   or   youtube.com/watch?v=…   or   filmo.to/movies/..." autocomplete="off" spellcheck="false">
   </div>
   <div class="field">
     <label for="nameInput">Your name</label>
@@ -226,6 +226,7 @@
     <div class="screenbox">
       <video id="video" controls preload="metadata" playsinline referrerpolicy="no-referrer"></video>
       <div id="ytwrap"><div id="ytplayer"></div></div>
+      <div id="filmoWrap"><iframe id="filmoFrame" referrerpolicy="no-referrer" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></div>
       <div id="gestureOverlay"><button id="gestureBtn" type="button">Click to enable playback</button></div>
     </div>
     <div id="nowTitle"></div>
@@ -618,6 +619,34 @@ async function createYouTubePlayer(firstVideoId) {
   return api;
 }
 
+function IframePlayer(el) {
+  let ready = false;
+  let readyCb = null;
+
+  el.addEventListener('load', () => {
+   ready = true;
+   if (readyCb) { readyCb(); readyCb = null; }
+  });
+
+  const api = {
+   kind: 'iframe',
+   onUserPlay(){}, onUserPause(){}, onUserSeek(){}, onStall(){}, onBlocked(){},
+   show() { el.style.display = 'block'; $('ytwrap').classList.remove('on'); $('video').style.display = 'none'; $('filmoWrap').classList.add('on'); },
+   hide() { el.style.display = 'none'; $('filmoWrap').classList.remove('on'); },
+   time() { return 0; },
+   duration() { return 0; },
+   paused() { return true; },
+   ready() { return ready; },
+   setRate() {},
+   play() {},
+   pause() {},
+   seek() {},
+   load(source) { ready = false; el.src = source.src; },
+   whenReady(cb) { if (ready) cb(); else readyCb = cb; },
+  };
+  return api;
+}
+
 /* ---------------- active player + engine wiring ---------------- */
 let player = null;
 
@@ -707,10 +736,17 @@ function parseYouTube(u) {
   if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) return { provider: "youtube", kind: "video", id, item: 0 };
   return null;
 }
+function parseFilmo(u) {
+  const host = u.hostname.replace(/^www\./, "");
+  if (host !== "filmo.to") return null;
+  const m = u.pathname.match(/^\/movies\/([a-z0-9-]+)/i);
+  if (!m) return null;
+  return { provider: "filmo", kind: "movie", id: m[1], item: 0 };
+}
 function parseSource(input) {
   let u;
   try { u = new URL(input.trim()); } catch { return null; }
-  return parseYouTube(u) || parsePixeldrain(u);
+  return parseFilmo(u) || parseYouTube(u) || parsePixeldrain(u);
 }
 
 /* Stream pixeldrain through our own server (see server.js proxyStream): a
@@ -719,7 +755,9 @@ function parseSource(input) {
 const fileUrl = (fileId) => `${BASE}/api/pixeldrain/stream/${fileId}`;
 function sourceForItem(i) {
   const f = S.files[i];
-  return S.provider === "youtube" ? { videoId: f.videoId } : { src: fileUrl(f.id) };
+  if (S.provider === "youtube") return { videoId: f.videoId };
+  if (S.provider === "filmo") return { src: f.src };
+  return { src: fileUrl(f.id) };
 }
 
 async function loadMetadata(ref) {
@@ -732,6 +770,12 @@ async function loadMetadata(ref) {
     } catch { /* title is optional */ }
     S.files = [{ videoId: ref.id, name: title || "YouTube video", mime: "video/youtube" }];
     document.title = (title || "YouTube") + " — Gleichtakt";
+    return;
+  }
+  if (ref.provider === "filmo") {
+    const title = decodeURIComponent(ref.id).replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+    S.files = [{ src: `https://filmo.to/movies/${encodeURIComponent(ref.id)}`, name: title || "Filmo video", mime: "video/filmo" }];
+    document.title = (title || "Filmo") + " — Gleichtakt";
     return;
   }
   if (ref.kind === "list") {
@@ -1028,7 +1072,11 @@ function updateMeter(diff) {
 
 /* ---------------- room key & invite ---------------- */
 async function computeRoomKey(ref) {
-  const canonical = ref.provider === "youtube" ? `yt:${ref.id}` : `pd:${ref.kind}:${ref.id}`;
+  const canonical = ref.provider === "youtube"
+    ? `yt:${ref.id}`
+    : ref.provider === "filmo"
+      ? `filmo:${ref.kind}:${ref.id}`
+      : `pd:${ref.kind}:${ref.id}`;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 }
@@ -1057,7 +1105,7 @@ async function startSession() {
   const msgEl = $("setupMsg");
   msgEl.textContent = "";
   const ref = parseSource($("srcInput").value);
-  if (!ref) { msgEl.textContent = "That doesn't look like a pixeldrain or YouTube link."; return; }
+  if (!ref) { msgEl.textContent = "That doesn't look like a pixeldrain, YouTube, or Filmo link."; return; }
   S.name = $("nameInput").value.trim() || "Viewer";
   $("joinBtn").disabled = true;
   try {
@@ -1090,6 +1138,10 @@ async function startSession() {
       $("video").style.display = "none";
       $("ytwrap").classList.add("on");
       wirePlayer(await createYouTubePlayer(S.files[item].videoId));
+    } else if (ref.provider === "filmo") {
+      $("video").style.display = "none";
+      $("filmoWrap").classList.add("on");
+      wirePlayer(IframePlayer($("filmoFrame")));
     } else {
       wirePlayer(Html5Player($("video")));
       player.show();
@@ -1099,7 +1151,8 @@ async function startSession() {
     return;
   }
   selectItem(item, { announce: false });
-  connect();
+  if (ref.provider !== "filmo") connect();
+  else status("Filmo embedding loaded. Sync is not available for this source.");
 }
 
 /* Invite links prefill the form — the Join click is also the user gesture
