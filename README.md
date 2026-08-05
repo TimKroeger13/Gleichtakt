@@ -1,38 +1,76 @@
 # Gleichtakt
 
-Watch **pixeldrain** videos or **YouTube** videos in sync with a friend. Play,
-pause, and seek are mirrored between browsers with drift correction. Just paste
-a `pixeldrain.net/l/…` / `/u/…` link or a `youtube.com/watch?v=…` (or `youtu.be/…`)
-link — the same link puts you both in the same room.
+**Watch a video together, in perfect sync, no matter how far apart you are.**
 
-## Test it locally (solo)
+Paste a video link, share the room, and play/pause/seek are mirrored between
+everyone in that room in real time — drift correction keeps playback within
+tens of milliseconds of each other, even across a long-distance connection.
+No accounts, no signup, no key exchange: pasting the same link puts everyone
+in the same room automatically.
+
+## Features
+
+- **Three source types, one link box** — paste any of:
+  - a [pixeldrain](https://pixeldrain.net) list or file link (`pixeldrain.net/l/…`, `/u/…`)
+  - a YouTube link (`youtube.com/watch?v=…`, `youtu.be/…`)
+  - a direct video URL, including HLS streams (`.m3u8`)
+- **Tight sync** — a drift-correction engine keeps everyone within ~tens of ms
+  of each other, nudging playback speed instead of visibly jumping.
+- **No accounts** — the room is derived from a hash of the video link. Paste
+  the same link, land in the same room. A "copy invite link" button skips
+  even that.
+- **Live sync meter** — see your current drift to the room in real time.
+- **Video never touches the server** — pixeldrain and direct sources stream
+  straight from their origin to your browser; only small JSON control
+  messages (play/pause/seek/drift reports) go through the relay.
+
+## How it works
+
+Every browser in a room runs the same **sync engine**, which speaks only in
+"seconds of media time" and "server time" — never wall-clock guesses. A play
+command means "start at media time M when the server clock reads T"; every
+client (including whoever pressed play) converts T to their own local time
+using a measured clock offset, so network latency asymmetry cancels out.
+Pausing carries the exact pause position with it, and small ongoing drift is
+corrected with a nearly imperceptible playback-speed nudge rather than a
+jarring re-seek. The concrete video source (pixeldrain's `<video>` tag,
+YouTube's IFrame API, or an HLS stream via `hls.js`) sits behind a small
+adapter, so the sync engine itself doesn't care which one you're using.
+
+For the full protocol, the sync algorithm, and the reasoning behind each
+design decision, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+
+## Getting started
+
+Requires Node.js 18+.
 
 ```bash
 npm install
 node server.js
 ```
 
-Open **http://localhost:8080** in **two browser windows**:
+Open **http://localhost:8080** in two browser windows:
 
-1. Paste the same pixeldrain link in both (e.g. `https://pixeldrain.net/l/phsTwRmF#item=0`)
+1. Paste the same video link in both (pixeldrain, YouTube, or a direct video URL)
 2. Enter a different name in each, click **Load & join room**
 3. Mute one tab 🔇
-4. Play / pause / scrub in one window — the other follows.
-   The film-strip meter under the video shows your live offset in ms.
+4. Play / pause / scrub in one window — the other follows. The film-strip
+   meter under the video shows your live sync offset.
 
-Same link ⇒ same room (SHA-256 of the link), so no key exchange needed.
-Alternatively use **Copy invite link** and open it in the second window.
+Same link ⇒ same room (a hash of the link), so no key exchange is needed.
+Alternatively, use **Copy invite link** once you've joined and send that
+instead — it opens straight into the same room.
 
-Optional protocol check: `node test-sync.js` (should print 12/12 passed).
+Run the protocol test suite with `node test-sync.js` (should print `12/12 passed`).
 
-## Deploy on your server
+## Deployment
 
 ```bash
-docker compose up -d --build      # listens on host port 8090
+docker compose up -d --build      # listens on host port 8090 by default
 ```
 
-nginx (subpath, e.g. `tkroeger.com/gleichtakt/`) — don't forget the
-WebSocket upgrade headers:
+Behind an nginx reverse proxy (subpath example, e.g. `yourdomain.com/gleichtakt/`)
+— don't forget the WebSocket upgrade headers, they're the part that's easy to miss:
 
 ```nginx
 location /gleichtakt/ {
@@ -47,6 +85,18 @@ location /gleichtakt/ {
 }
 ```
 
-HTTPS on the site → the client uses `wss://` automatically.
+HTTPS on the site → the client uses `wss://` automatically, nothing to configure.
 
-For architecture, protocol details, and next steps see **MIGRATION.md**.
+## Tech stack
+
+Zero build step, zero framework:
+
+| File | Purpose |
+|---|---|
+| `server.js` | Node `http` server: static files, pixeldrain metadata proxy, WebSocket room relay. Only runtime dependency: `ws`. |
+| `public/index.html` | The entire frontend — HTML, CSS and vanilla JS in one file. |
+| `test-sync.js` | Integration test: boots the server, simulates multiple clients, asserts the full relay protocol. |
+| `Dockerfile`, `docker-compose.yml` | Container deployment. |
+
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how it all fits together, the
+WebSocket protocol reference, and known limitations.

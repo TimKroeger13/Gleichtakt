@@ -18,7 +18,7 @@ Node `http` server plus a `ws` WebSocket relay — no framework, `ws` is the
 only dependency.
 
 Full architecture, the WebSocket protocol table, and the sync algorithm are
-documented in `MIGRATION.md` — read that before writing any sync-related
+documented in `ARCHITECTURE.md` — read that before writing any sync-related
 code. This document only covers what's specific to **adding a new embedded
 source**.
 
@@ -75,7 +75,7 @@ contract `Html5Player` and `createYouTubePlayer` do in `public/index.html`
 (search for `Player adapters — uniform API the engine drives`). Check the
 site's API docs for how it reports current time and state changes, and
 expect the same class of gotchas YouTube had (autoplay blocking, no native
-`seeked` event, coarse rate control) — MIGRATION.md's "YouTube support"
+`seeked` event, coarse rate control) — ARCHITECTURE.md's "YouTube support"
 section documents all of those and the fixes, in detail, so you don't
 rediscover them the hard way.
 
@@ -129,7 +129,7 @@ node test-sync.js       # protocol integration test — must stay 12/12
 If you didn't change the WebSocket message shapes, `test-sync.js` should
 pass unmodified — it tests the relay protocol, not the player adapters. If
 you *did* change protocol messages, extend the test to cover it (see
-MIGRATION.md's closing convention: "After protocol changes, extend
+ARCHITECTURE.md's closing convention: "After protocol changes, extend
 test-sync.js and keep it green").
 
 Manual check: open http://localhost:8080 in two windows, paste the new
@@ -137,7 +137,7 @@ link in both, join, and confirm the actual behavior matches what you told
 the user it would do (real sync for Path A; clearly-labeled no-sync for
 Path B) — don't just confirm the iframe renders.
 
-## Conventions to respect (from MIGRATION.md, still current)
+## Conventions to respect (from ARCHITECTURE.md, still current)
 
 - Zero-build vanilla JS; keep the frontend a single file unless it grows
   past ~1200 lines (it's currently ~870 lines of script).
