@@ -198,7 +198,7 @@ wss.on('connection', (ws) => {
         ws._meta.name = String(msg.name || 'Viewer').slice(0, 40);
 
         let room = rooms.get(roomId);
-        if (!room) { room = { clients: new Map(), state: null }; rooms.set(roomId, room); }
+        if (!room) { room = { clients: new Map(), state: null, audio: null }; rooms.set(roomId, room); }
         room.clients.set(ws._meta.id, ws);
 
         const peers = [...room.clients.values()]
@@ -211,6 +211,7 @@ wss.on('connection', (ws) => {
           room: roomId,
           peers,
           state: room.state,          // late joiners catch up from this
+          audio: room.audio,          // alternate audio track, if one is set for this room
           serverTime: Date.now(),
         });
         broadcast(roomId, { type: 'peer-joined', id: ws._meta.id, name: ws._meta.name }, ws);
@@ -253,6 +254,17 @@ wss.on('connection', (ws) => {
           stateAt: Date.now(),
         };
         relay(ws, msg);
+        break;
+      }
+
+      /* ---- alternate audio track: remember for late joiners + relay ---- */
+      case 'audio': {
+        const room = roomOf(ws);
+        if (!room) return;
+        const url = String(msg.url || '').slice(0, 2000);
+        if (!url) return;
+        room.audio = url;
+        relay(ws, { type: 'audio', url });
         break;
       }
 

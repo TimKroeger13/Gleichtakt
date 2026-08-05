@@ -152,6 +152,115 @@ wake-lock (`navigator.wakeLock.request('screen')`) yet, so a remote sitting
 idle between taps is a candidate for the phone's screen-timeout — a cheap
 follow-up if it turns out to matter in practice.
 
+### Alternate audio track (direct/HLS only)
+
+Setup screen has a small, hidden-by-default toggle ("+ add a separate audio
+track") that reveals an optional second URL field. When set (only honored
+for `provider === "direct"`; silently skipped with a log line otherwise —
+an optional, orthogonal field shouldn't block the whole join), it plays a
+separately-hosted audio stream — e.g. a dub/translation of the same length
+— **instead of** the video's own audio, e.g. `https://.../dub.m3u8` paired
+with a video that only has the original-language track.
+
+**Broadcast to the whole room, but applied locally.** Which URL to play is
+room-wide state (so anyone who just pastes the plain video link — no invite
+link, no knowledge of the feature — still hears the same dub as everyone
+else), but *how* it's played back is a purely local concern: each device
+already keeps its own video in sync with the room via the existing
+mechanism, so each device's `altAudio` element only ever needs to track
+*that device's own* video position — no new sync-over-network logic needed
+for playback itself, only for propagating *which URL* to use.
+
+A new `audio` WebSocket message (`{type:"audio", url}`) carries this: the
+client that sets it sends `audio` right after `join`; the server relays it
+to everyone else in the room and remembers it as `room.audio` (`server.js`,
+alongside but separate from `room.state` — audio track selection shouldn't
+be wiped by a `load`/episode-switch, which fully replaces `room.state`).
+`room.audio` also rides along in the `joined` response, so a client who
+joins later — including one who never touched the audio field — picks it
+up automatically. The room key itself still stays video-URL-only (see "Room
+keys" below); the audio track is *relayed room state*, not part of room
+*identity*.
+
+**Join-time race.** The client that *sets* the track sends `join` and
+`audio` back-to-back on connect; the server can (and typically does)
+compute its `joined` response before that `audio` message has arrived,
+so the response may carry a stale (or absent) `room.audio` value from
+*before* this client's own update. Applying it naively would immediately
+overwrite the choice this client just made. Fixed with a one-shot
+`audioSetLocally` flag (`index.html`): the `joined` handler only applies
+`msg.audio` if this client didn't just set its own; any *later* `audio`
+broadcast (a genuine post-join update from a peer) always applies
+unconditionally, since there's no more ambiguity about ordering once both
+clients are fully joined.
+
+`AudioOverlay()` (`index.html`, next to `Html5Player`) mutes the real
+`<video>` (`videoEl.muted = true` — one-way, no unmute path in v1) and
+loads the alternate URL into a hidden `<audio id="altAudio">` element, reusing
+`nativeHlsSupport`/`loadHlsLib` unchanged (both are element-agnostic —
+`canPlayType` and hls.js's `attachMedia` work identically on `<audio>` and
+`<video>`; hls.js's `capLevelToPlayerSize` option, the one setting that
+reads a video element's size, defaults to `false` and is never configured
+here, so it never engages for the audio-only instance).
+
+A local `setInterval` (`AUDIO_SYNC_EVERY_MS = 300`) mirrors play/pause state
+onto `altAudio` and nudges/hard-seeks it toward `player.time()` using the
+same three-zone formula as `Html5Player.correct()` (nudge / hard-seek / snap
+to 1×) — but with **separate, tighter constants**
+(`AUDIO_NUDGE_MIN_S`/`AUDIO_HARD_SEEK_S=0.2`/`AUDIO_MAX_RATE_DELTA`) than the
+network-sync ones. This is deliberate, not an oversight: network sync
+tolerates up to 0.8 s because nobody compares two peers' screens
+frame-for-frame, but lip-sync is perceptible well under 200 ms, and a local
+hard-seek costs nothing (no round trip, no visible jank on a peer's screen)
+— so there's no reason to be as conservative as the network-sync thresholds.
+
+**Hard-seek grace period (`AUDIO_SEEK_GRACE_MS = 1500`).** A big jump — a
+peer seeking, or a device joining mid-playback where `altAudio` starts fresh
+at 0 while the video is already minutes in — needs a hard-seek, and the
+alt track then has to buffer from that new position. Judging drift again
+before that buffering settles sees the same large diff and hard-seeks
+*again*, restarting the decoder near a segment boundary each time — audibly
+a stutter/repeat ("my-my-my-my-my name is Tim"). `AudioOverlay` tracks
+`lastJumpAt` (set on every hard-seek and every fresh `play()` attempt) and
+skips further hard-seeks for `AUDIO_SEEK_GRACE_MS` after either, plus checks
+`el.seeking` so a seek already in flight is never re-triggered mid-flight.
+Steady-state nudging is untouched by this — it doesn't restart the decoder,
+so there's no reason to gate it. This is why the bug only showed up on
+joins/seeks and not on ordinary play/pause: normal playback rarely drifts
+past `AUDIO_HARD_SEEK_S` at all, so the hard-seek path — the only one that
+was seek-storming — was rarely exercised outside a jump.
+
+**Autoplay-gesture coupling.** Once the video is muted, its own
+`Html5Player.onBlocked()` path effectively stops firing (muted autoplay is
+universally allowed) — all the real autoplay-blocking risk moves to
+`altAudio.play()`, which is unmuted. The click-to-enable overlay logic was
+extracted into a shared `showGestureOverlay(soundOnly)` (used by both
+`wirePlayer`'s `onBlocked` and `AudioOverlay`'s blocked-play path, always
+with `soundOnly=true` for the latter, since the video is by construction
+never what's actually blocked once muted). The `#gestureBtn` click handler
+also calls `audioOverlay.resync()` (hard-seek + play retry) alongside the
+existing video `unblock()`, so one tap resolves both.
+
+**Sharing.** `inviteLink()` appends `&audio=<encoded>` when the field is
+set; `initFromHash()` reads it back, prefills `#audioInput`, and **unhides**
+the toggle section — otherwise a recipient would have a filled-but-invisible
+field and no idea an alternate track is active.
+
+**Known limitations:**
+- No way to unset or change the room's audio track once broadcast — there's
+  no "clear" message, and each device's `videoEl.muted = true` is one-way
+  for the life of the page load. Whoever sets it first (or most recently)
+  wins for the whole room; fine for the intended use (one dub, decided once
+  near the start of a session), but there's no negotiation or undo.
+- No server-side validation of the URL beyond a length cap (`server.js`,
+  2000 chars) — same trust model as the video link itself: the server never
+  fetches it, each client's browser does, so a bad URL just fails to load
+  locally (logged) rather than breaking anything server-side.
+- Fullscreen already hides `#gestureOverlay` (see limitation below); with
+  alt-audio active, a re-block (e.g. after the tab was backgrounded) during
+  fullscreen has no visible way to resolve — a direct amplification of that
+  existing gap, not a new one.
+
 ### YouTube support
 
 **Drift strategy (deliberately different from html5).** YouTube can only
@@ -223,18 +332,20 @@ the `v=` video. Room key for YouTube is `SHA-256("yt:{videoId}")`.
 | Type | Direction | Payload | Notes |
 |---|---|---|---|
 | `ping` / `pong` | C→S / S→C | `t0`, → `t0, serverTime` | NTP-lite; client keeps offset of the lowest-RTT sample of 6, re-samples every 45 s |
-| `join` | C→S | `room, name` | → `joined {selfId, peers, state, serverTime}` |
+| `join` | C→S | `room, name` | → `joined {selfId, peers, state, audio, serverTime}` |
 | `peer-joined` / `peer-left` | S→C | `id, name` | |
 | `play` | relay | `mediaTime, executeAt` | executeAt is **server time**; server stores as room state |
 | `pause` | relay | `mediaTime, reason?` | `reason:"buffer"` = auto-pause from a stalling client |
 | `seek` | relay | `mediaTime, paused` | only sent while paused (seek-while-playing becomes a `play`) |
 | `load` | relay | `item` | episode index switch |
+| `audio` | relay | `url` | alternate audio track (direct/HLS only, see above); stored as `room.audio`, capped at 2000 chars server-side |
 | `report` | relay | `mediaTime, atServer, playing` | drift report every 2 s while playing |
 | `ready` | relay | — | **reserved, unused**: hook for future auto-resume after buffering |
 
 The server relays and stamps `from:{id,name}` + `serverTime`; it keeps only
-`room.state = {item, paused, mediaTime, stateAt}` so late joiners can catch up.
-Empty rooms are deleted; dead sockets reaped via ping every 30 s.
+`room.state = {item, paused, mediaTime, stateAt}` and `room.audio` (a bare
+URL string or `null`) so late joiners can catch up. Empty rooms are deleted;
+dead sockets reaped via ping every 30 s.
 
 ## Sync design decisions (the important part)
 

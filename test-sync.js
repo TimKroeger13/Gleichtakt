@@ -31,6 +31,7 @@ function client(name) {
   check('Tim receives joined with selfId', !!joinedTim && typeof joinedTim.selfId === 'number');
   check('Tim sees empty peer list', joinedTim.peers.length === 0);
   check('Room state initially null', joinedTim.state === null);
+  check('Room audio track initially null', joinedTim.audio === null);
 
   // clock sync
   tim.jsend({ type: 'ping', t0: Date.now() });
@@ -60,13 +61,23 @@ function client(name) {
   const pause = tim.take('pause');
   check('Tim receives pause at exact mediaTime', !!pause && pause.mediaTime === 44.1 && pause.from.name === 'Diane');
 
-  // late joiner gets room state
+  // alternate audio track: broadcast to peers already in the room
+  tim.jsend({ type: 'audio', url: 'https://example.com/dub.m3u8' });
+  await sleep(150);
+  const audioMsg = diane.take('audio');
+  check('Diane receives the alternate audio track from Tim',
+    !!audioMsg && audioMsg.url === 'https://example.com/dub.m3u8' && audioMsg.from.name === 'Tim');
+  check('Audio broadcast is not echoed back to Tim', !tim.take('audio'));
+
+  // late joiner gets room state AND the room's alternate audio track
   const late = await client('Late');
   late.jsend({ type: 'join', room: 'testroom', name: 'Late' });
   await sleep(150);
   const joinedLate = late.take('joined');
   check('Late joiner receives room state (paused at 44.1)',
     !!joinedLate.state && joinedLate.state.paused === true && joinedLate.state.mediaTime === 44.1);
+  check('Late joiner receives the room\'s alternate audio track',
+    joinedLate.audio === 'https://example.com/dub.m3u8');
   late.close();
   await sleep(150);
 

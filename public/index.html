@@ -90,6 +90,13 @@
   }
   .field input::placeholder { color: #5b6472; }
   .field input:focus { border-color: var(--velvet-hi); outline: none; }
+  .field.hidden { display: none; }
+  .linklike {
+    display: block; background: none; border: none; padding: 0;
+    color: var(--dim); font-size: 12px; text-decoration: underline;
+    text-underline-offset: 2px; margin: -8px 0 16px;
+  }
+  .linklike:hover { color: var(--ink); }
   #joinBtn {
     width: 100%; margin-top: 8px; padding: 12px;
     background: var(--velvet); border: none; border-radius: 6px;
@@ -209,6 +216,11 @@
     <label for="srcInput">Video link</label>
     <input id="srcInput" placeholder="pixeldrain.net/l/…   youtube.com/watch?v=…   or direct video URL" autocomplete="off" spellcheck="false">
   </div>
+  <button type="button" id="audioToggle" class="linklike">+ add a separate audio track</button>
+  <div class="field hidden" id="audioField">
+    <label for="audioInput">Alternate audio track</label>
+    <input id="audioInput" placeholder="direct video / HLS links only — e.g. a dubbed .m3u8 audio URL, plays instead of the video's own audio" autocomplete="off" spellcheck="false">
+  </div>
   <div class="field">
     <label for="nameInput">Your name</label>
     <input id="nameInput" placeholder="e.g. Alex" maxlength="40" autocomplete="off">
@@ -233,6 +245,7 @@
   <div class="stage">
     <div class="screenbox">
       <video id="video" controls preload="metadata" playsinline referrerpolicy="no-referrer"></video>
+      <audio id="altAudio" preload="auto" style="display:none"></audio>
       <div id="ytwrap"><div id="ytplayer"></div></div>
       <div id="gestureOverlay"><button id="gestureBtn" type="button">Click to enable playback</button></div>
     </div>
@@ -268,6 +281,18 @@
 const NUDGE_MIN_S    = 0.025;
 const HARD_SEEK_S    = 0.8;
 const MAX_RATE_DELTA = 0.05;
+
+/* Local audio/video pairing (see AudioOverlay) needs its own, tighter
+   constants — this corrects lip-sync between two independent local media
+   elements, not cross-peer position drift. Human lip-sync perceptibility
+   is well under 200 ms, and a local hard-seek has none of the cost a
+   network hard-seek does, so there's no reason to reuse the loose
+   network-sync thresholds here. */
+const AUDIO_NUDGE_MIN_S    = 0.025;
+const AUDIO_HARD_SEEK_S    = 0.2;
+const AUDIO_MAX_RATE_DELTA = 0.05;
+const AUDIO_SYNC_EVERY_MS  = 300;
+const AUDIO_SEEK_GRACE_MS  = 1500;
 
 const YT_CATCHUP_MIN_S  = 0.12;
 const YT_CATCHUP_STOP_S = 0.03;
@@ -397,6 +422,93 @@ function Html5Player(el) {
     api.onStall(el.currentTime);
   });
   return api;
+}
+
+/* ---- Alternate audio track (direct/HLS video only) ----
+   Plays a separately-hosted audio stream (e.g. a dub) instead of the
+   video's own track, kept in local lip-sync with it. This never touches
+   the WebSocket protocol: every device already keeps its own video in
+   sync with the room, so the audio only ever needs to track *this
+   device's own* video position. Reuses nativeHlsSupport/loadHlsLib
+   unchanged — both are element-agnostic (canPlayType and hls.js's
+   attachMedia work the same on <audio> as on <video>). */
+function AudioOverlay() {
+  const el = $("altAudio");
+  let altHls = null;
+  let syncTimer = null;
+  // Grace period after we last force-moved the audio (hard-seek or a fresh
+  // play attempt): a big jump means the alt track has to re-buffer from a
+  // new position, and hls.js/the browser need a moment to catch up. Judging
+  // drift again *before* that settles sees the same large diff repeatedly
+  // and hard-seeks again and again — each one restarts the decoder near a
+  // segment boundary, which is what produced the "my-my-my-my-my name is
+  // Tim" stutter on join/seek (steady-state playback rarely drifts past
+  // AUDIO_HARD_SEEK_S at all, so this only bit big jumps, matching what was
+  // reported: stop/play was fine, only jumping in time glitched).
+  let lastJumpAt = 0;
+
+  function load(url) {
+    el.pause();
+    if (altHls) { altHls.destroy(); altHls = null; }
+    if (!isHlsUrl(url) || nativeHlsSupport(el)) {
+      el.src = url; el.load();
+      return;
+    }
+    loadHlsLib().then((Hls) => {
+      if (!Hls || !Hls.isSupported()) { el.src = url; el.load(); return; }
+      altHls = new Hls();
+      altHls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) altHls.startLoad();
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) altHls.recoverMediaError();
+        else { altHls.destroy(); altHls = null; log("Alternate audio stream failed (" + data.details + ")"); }
+      });
+      altHls.loadSource(url);
+      altHls.attachMedia(el);
+    }).catch((err) => log("Couldn't load hls.js for the alternate audio track: " + err.message));
+  }
+
+  function hardSeek(t) {
+    el.currentTime = Math.max(0, t);
+    el.playbackRate = 1;
+    lastJumpAt = Date.now();
+  }
+
+  function tryPlay() {
+    lastJumpAt = Date.now();
+    el.play().catch(() => showGestureOverlay(true));
+  }
+
+  function resync() {
+    hardSeek(player.time());
+    if (!player.paused()) tryPlay();
+  }
+
+  function attach(videoEl, url) {
+    videoEl.muted = true;
+    load(url);
+    if (syncTimer) clearInterval(syncTimer);
+    syncTimer = setInterval(() => {
+      if (!player) return;
+      const wantPlaying = !player.paused();
+      if (wantPlaying && el.paused) { tryPlay(); return; }
+      if (!wantPlaying && !el.paused) { el.pause(); return; }
+      if (!wantPlaying || el.seeking) return;
+
+      const diff = player.time() - el.currentTime;
+      const a = Math.abs(diff);
+      if (a > AUDIO_HARD_SEEK_S) {
+        if (Date.now() - lastJumpAt < AUDIO_SEEK_GRACE_MS) return; // still settling from the last jump — let it buffer
+        hardSeek(player.time());
+      } else if (a > AUDIO_NUDGE_MIN_S) {
+        el.playbackRate = 1 + clamp(diff * 0.5, -AUDIO_MAX_RATE_DELTA, AUDIO_MAX_RATE_DELTA);
+      } else {
+        el.playbackRate = 1;
+      }
+    }, AUDIO_SYNC_EVERY_MS);
+  }
+
+  return { attach, resync };
 }
 
 /* ---- YouTube (unchanged) ---- */
@@ -593,6 +705,9 @@ async function createYouTubePlayer(firstVideoId) {
   return api;
 }
 
+let audioOverlay = null;
+let audioSetLocally = false;
+
 function wirePlayer(p) {
   p.onUserPlay = (t) => {
     if (!S.joined) return;
@@ -634,14 +749,20 @@ function wirePlayer(p) {
     status("Paused — playback stalled on your side (buffering or an ad). Press play when ready.");
     log("Stalled on your side — synced pause sent");
   };
-  p.onBlocked = () => {
-    const soundOnly = !p.paused();
-    $("gestureBtn").textContent = soundOnly ? "🔊  Tap to turn on sound" : "▶  Click to start watching";
-    $("gestureOverlay").classList.toggle("soft", soundOnly);
-    $("gestureOverlay").classList.add("on");
-    if (!soundOnly) log("Your browser blocked the start — click the button to begin");
-  };
+  p.onBlocked = () => showGestureOverlay(!p.paused());
   player = p;
+}
+
+/* Shared by the real adapters' onBlocked() and AudioOverlay: shows the
+   click-to-enable overlay. soundOnly=true means playback itself is already
+   running (silently) and only sound needs a gesture — used unconditionally
+   by AudioOverlay, since by the time it's active the video is muted and
+   therefore never what's actually blocked. */
+function showGestureOverlay(soundOnly) {
+  $("gestureBtn").textContent = soundOnly ? "🔊  Tap to turn on sound" : "▶  Click to start watching";
+  $("gestureOverlay").classList.toggle("soft", soundOnly);
+  $("gestureOverlay").classList.add("on");
+  if (!soundOnly) log("Your browser blocked the start — click the button to begin");
 }
 
 $("gestureBtn").addEventListener("click", () => {
@@ -652,7 +773,22 @@ $("gestureBtn").addEventListener("click", () => {
     player.seek(liveT);
   }
   player.unblock();
+  if (audioOverlay) audioOverlay.resync();
 });
+
+/* Applies an alternate audio track — whether it's the one *this* client
+   typed in at join time, or one announced by the room (another peer set
+   it, or it was already set when this client joined). Idempotent: a
+   repeated call with the same URL (e.g. re-announced on every reconnect)
+   is a no-op. Direct/HLS video only — see AudioOverlay. */
+function applyAudioUrl(url) {
+  if (!url || S.provider !== "direct") return;
+  if (audioOverlay && audioOverlay.url === url) return;
+  audioOverlay = AudioOverlay();
+  audioOverlay.url = url;
+  audioOverlay.attach($("video"), url);
+  log("Alternate audio track enabled for this room");
+}
 
 function renderEpisodes() {
   const ul = $("episodes");
@@ -692,8 +828,16 @@ function handle(msg) {
       log(`Joined room ${S.room}`);
       status(S.peers.size ? "" : "Waiting for your co-viewer — send them the invite link (or open it in a second window to test).");
       if (msg.state) applyRoomState(msg.state, { onItemChange: (i) => { $("nowTitle").textContent = S.files[i].name; renderEpisodes(); } });
+      // Don't clobber an audio track this client just set for itself with a
+      // possibly-stale room value: our own "audio" broadcast (sent right
+      // after "join") may not have reached the server yet when it computed
+      // this response.
+      if (msg.audio && !audioSetLocally) applyAudioUrl(msg.audio);
       break;
     }
+    case "audio":
+      applyAudioUrl(msg.url);
+      break;
     case "peer-joined":
       applyPeerJoined(msg);
       renderPeers();
@@ -785,8 +929,15 @@ function updateMeter(diff) {
 /* ========== INVITE LINK ========== */
 function inviteLink() {
   const src = $("srcInput").value.trim();
-  return `${location.origin}${location.pathname}#src=${encodeURIComponent(src)}`;
+  const audio = $("audioInput").value.trim();
+  let link = `${location.origin}${location.pathname}#src=${encodeURIComponent(src)}`;
+  if (audio) link += `&audio=${encodeURIComponent(audio)}`;
+  return link;
 }
+
+$("audioToggle").addEventListener("click", () => {
+  $("audioField").classList.toggle("hidden");
+});
 
 $("copyInvite").addEventListener("click", async () => {
   try {
@@ -815,6 +966,14 @@ async function startSession() {
   msgEl.textContent = "";
   const ref = parseSource($("srcInput").value);
   if (!ref) { msgEl.textContent = "That doesn't look like a valid link."; return; }
+
+  const audioRaw = $("audioInput").value.trim();
+  let audioUrl = null;
+  if (audioRaw) {
+    try { audioUrl = new URL(audioRaw).href; }
+    catch { msgEl.textContent = "That alternate audio link doesn't look valid."; return; }
+  }
+
   S.name = $("nameInput").value.trim() || "Viewer";
   $("joinBtn").disabled = true;
   try {
@@ -851,8 +1010,23 @@ async function startSession() {
       player.show();
       selectItem(item, { announce: false });
     }
+    if (audioUrl) {
+      if (ref.provider === "direct") {
+        applyAudioUrl(audioUrl);
+        audioSetLocally = true;
+      } else {
+        log("Alternate audio only works with direct video / HLS links — skipped for this link");
+        audioUrl = null;
+      }
+    }
     connect(handle, {
-      onOpen: () => $("connLight").classList.add("on"),
+      onOpen: () => {
+        $("connLight").classList.add("on");
+        // Re-announced on every (re)connect, incl. reconnects — idempotent
+        // on the server (just re-sets the same room.audio) and ensures the
+        // room still has it after a connection drop.
+        if (audioUrl) wsSend({ type: "audio", url: audioUrl });
+      },
       onClose: () => { $("connLight").classList.remove("on"); status("Connection lost — reconnecting…"); },
     });
   } catch (err) {
@@ -862,6 +1036,11 @@ async function startSession() {
 
 (function initFromHash() {
   const m = location.hash.match(/src=([^&]+)/);
+  const am = location.hash.match(/audio=([^&]+)/);
+  if (am) {
+    $("audioInput").value = decodeURIComponent(am[1]);
+    $("audioField").classList.remove("hidden");
+  }
   if (m) {
     $("srcInput").value = decodeURIComponent(m[1]);
     $("nameInput").focus();
