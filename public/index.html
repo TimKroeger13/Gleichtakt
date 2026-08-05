@@ -9,18 +9,18 @@
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600&family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #10131a;          /* deep, calm slate */
+    --bg: #10131a;
     --panel: #171c24;
     --panel-edge: #29313d;
-    --screen: #0a0c10;      /* the dark around the picture */
-    --ink: #e8ebf1;         /* soft screen silver */
+    --screen: #0a0c10;
+    --ink: #e8ebf1;
     --dim: #8b93a3;
-    --velvet: #5f7fc4;      /* calm periwinkle — primary action */
+    --velvet: #5f7fc4;
     --velvet-hi: #7896d6;
-    --brass: #c9b489;       /* champagne — brand accent */
-    --good: #6cc19a;        /* in sync */
-    --amber: #d7a860;       /* drifting */
-    --alarm: #cf7f76;       /* out of sync */
+    --brass: #c9b489;
+    --good: #6cc19a;
+    --amber: #d7a860;
+    --alarm: #cf7f76;
     --mono: "IBM Plex Mono", monospace;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -37,7 +37,6 @@
   input { font: inherit; }
   :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 
-  /* ---------- header ---------- */
   header {
     display: flex; align-items: center; justify-content: space-between;
     gap: 16px; padding: 14px 22px;
@@ -71,7 +70,6 @@
   .connlight { width: 9px; height: 9px; border-radius: 50%; background: var(--alarm); }
   .connlight.on { background: var(--good); box-shadow: 0 0 8px rgba(108,193,154,.55); }
 
-  /* ---------- setup card ---------- */
   #setup {
     max-width: 560px; margin: 9vh auto 0; padding: 36px 34px;
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 10px;
@@ -103,7 +101,6 @@
   #setupMsg { margin-top: 14px; font-size: 13px; color: var(--amber); min-height: 1.3em; text-align: center; }
   .hint { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--panel-edge); color: var(--dim); font-size: 12.5px; }
 
-  /* ---------- player layout ---------- */
   #player { display: none; padding: 20px 22px 40px; }
   #player.on { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; }
   @media (max-width: 900px) { #player.on { grid-template-columns: 1fr; } }
@@ -127,7 +124,6 @@
   }
   #nowTitle { margin: 12px 2px 4px; font-weight: 600; font-size: 15px; }
 
-  /* ---------- sync meter (the signature) ---------- */
   .meter {
     margin-top: 10px; padding: 12px 16px;
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 8px;
@@ -146,7 +142,7 @@
       #12151c;
     border: 1px solid var(--panel-edge);
   }
-  .strip::before { /* center tick = perfect sync */
+  .strip::before {
     content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 1px;
     background: rgba(108,193,154,.5);
   }
@@ -160,7 +156,6 @@
   .meter .ms { font-family: var(--mono); font-size: 13px; color: var(--ink); min-width: 86px; text-align: right; }
   #statusLine { margin-top: 10px; font-size: 13px; color: var(--dim); min-height: 1.3em; }
 
-  /* ---------- side panel ---------- */
   aside .panel {
     background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 8px;
     padding: 14px 14px 12px; margin-bottom: 16px;
@@ -199,13 +194,12 @@
   </div>
 </header>
 
-<!-- ============ setup ============ -->
 <section id="setup">
   <h1>Gleichtakt</h1>
   <p class="tag">watch together, 10000 km apart</p>
   <div class="field">
     <label for="srcInput">Video link</label>
-    <input id="srcInput" placeholder="pixeldrain.net/l/…   or   youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
+    <input id="srcInput" placeholder="pixeldrain.net/l/…   youtube.com/watch?v=…   or direct video URL" autocomplete="off" spellcheck="false">
   </div>
   <div class="field">
     <label for="nameInput">Your name</label>
@@ -220,7 +214,6 @@
   mute one of them.</p>
 </section>
 
-<!-- ============ player ============ -->
 <section id="player">
   <div class="stage">
     <div class="screenbox">
@@ -251,50 +244,37 @@
 <script>
 "use strict";
 /* =====================================================================
-   Gleichtakt client
-   The sync engine is player-agnostic: it speaks only in seconds + server
-   time. Concrete players live behind a small adapter — Html5Player for
-   pixeldrain, YouTubePlayer for youtube — that exposes play/pause/seek/…
-   and turns *user* actions into engine callbacks (onUserPlay/Pause/Seek/
-   Stall). Swapping the source swaps the adapter; nothing else changes.
-   Sections: helpers · squelch · adapters · sources · clock · websocket ·
-             orchestration · drift · UI wiring
+   Gleichtakt client – extended with "direct" video URL support
    ===================================================================== */
 
 const $ = (id) => document.getElementById(id);
-
-/* Works at the domain root AND under a subpath like tkroeger.com/gleichtakt/ */
 const BASE = location.pathname.replace(/\/[^/]*$/, "");
 
-const PLAY_LEAD_MS   = 500;   // scheduled plays fire this far in the future
-const REPORT_EVERY   = 2000;  // drift report interval (ms)
-const NUDGE_MIN_S    = 0.025; // html5: ignore drift below this (s)
-const HARD_SEEK_S    = 0.8;   // html5: above this, seek instead of nudging (s)
-const MAX_RATE_DELTA = 0.05;  // html5: playbackRate stays within 1 ± this
+const PLAY_LEAD_MS   = 500;
+const REPORT_EVERY   = 2000;
+const NUDGE_MIN_S    = 0.025;
+const HARD_SEEK_S    = 0.8;
+const MAX_RATE_DELTA = 0.05;
 
-/* YouTube changes speed only in coarse steps and never gently slows down,
-   so it gets a single lever: whoever is BEHIND speeds up to catch the peer;
-   whoever is ahead just holds at 1×. A big gap is closed with one hard seek. */
-const YT_CATCHUP_MIN_S  = 0.12;  // start catching up once this far behind (s)
-const YT_CATCHUP_STOP_S = 0.03;  // ...and drop back to 1× within this of the peer
-const YT_HARD_SEEK_S    = 1.0;   // beyond this, jump instead of catching up (s)
-const YT_SEEK_JUMP_S    = 0.7;   // poll: a currentTime jump this big = a user seek
-const YT_STALL_S        = 1.2;   // playing but time frozen this long = ad/buffer
+const YT_CATCHUP_MIN_S  = 0.12;
+const YT_CATCHUP_STOP_S = 0.03;
+const YT_HARD_SEEK_S    = 1.0;
+const YT_SEEK_JUMP_S    = 0.7;
+const YT_STALL_S        = 1.2;
 
-/* ---------------- state ---------------- */
 const S = {
-  ref: null,          // { provider, kind, id, item }
-  provider: null,     // 'pixeldrain' | 'youtube'
-  files: [],          // pixeldrain: [{id,name,mime}] · youtube: [{videoId,name,mime}]
+  ref: null,
+  provider: null,
+  files: [],
   item: 0,
   room: null,
   selfId: null,
   name: "Viewer",
-  peers: new Map(),   // id -> name
-  clockOffset: 0,     // serverTime ≈ Date.now() + clockOffset
+  peers: new Map(),
+  clockOffset: 0,
   joined: false,
   playTimer: null,
-  lastPlay: null,     // {mediaTime, executeAt} of the latest play cmd — lets a late "click to start" catch up
+  lastPlay: null,
 };
 
 const srvNow = () => Date.now() + S.clockOffset;
@@ -315,10 +295,7 @@ function log(text) {
 }
 function status(text) { $("statusLine").textContent = text || ""; }
 
-/* ---------------- event squelch ----------------
-   Programmatic play/pause/seek must not be re-broadcast. Each programmatic
-   action "arms" one expected event; the adapter "eats" it. Entries expire so
-   a missed event can never wedge the mechanism. One squelch per adapter. */
+/* ---------- squelch ---------- */
 function makeSquelch() {
   const q = { play: [], pause: [], seek: [] };
   return {
@@ -338,18 +315,12 @@ function makeSquelch() {
   };
 }
 
-/* =====================================================================
-   Player adapters — uniform API the engine drives:
-     show/hide · time() · duration() · paused() · ready() · setRate(r)
-     play() · pause() · seek(t) · load(src) · whenReady(cb) · correct(...)
-   The engine assigns onUserPlay/onUserPause/onUserSeek/onStall/onBlocked.
-   ===================================================================== */
+/* ========== PLAYER ADAPTERS ========== */
 
-/* ---- HTML5 <video> (pixeldrain). Behaviour identical to the original. ---- */
+/* ---- HTML5 (used for pixeldrain and direct video URLs) ---- */
 function Html5Player(el) {
   const sq = makeSquelch();
   let lastSeekAt = 0, lastPlayAt = 0;
-
   const api = {
     kind: "html5",
     onUserPlay(){}, onUserPause(){}, onUserSeek(){}, onStall(){}, onBlocked(){},
@@ -363,7 +334,7 @@ function Html5Player(el) {
     play() {
       lastPlayAt = Date.now();
       sq.arm("play");
-      el.play().catch(() => {                  // autoplay blocked → muted autoplay + tap-to-unmute
+      el.play().catch(() => {
         el.muted = true;
         sq.arm("play");
         el.play().catch(() => sq.clear("play"));
@@ -376,7 +347,7 @@ function Html5Player(el) {
     load(source) { sq.clear(); el.pause(); el.src = source.src; el.load(); },
     whenReady(cb) { if (el.readyState >= 1) cb(); else el.addEventListener("loadedmetadata", cb, { once: true }); },
     correct(diff, expectedNow) {
-      if (isConductor()) return;                  // conductor holds the beat
+      if (isConductor()) return;
       const a = Math.abs(diff);
       if (a > HARD_SEEK_S) {
         api.seek(expectedNow + 0.05); el.playbackRate = 1;
@@ -388,20 +359,19 @@ function Html5Player(el) {
       }
     },
   };
-
   el.addEventListener("play",   () => { if (!sq.eat("play"))  api.onUserPlay(el.currentTime); });
   el.addEventListener("pause",  () => { if (!sq.eat("pause")) api.onUserPause(el.currentTime); });
   el.addEventListener("seeked", () => { if (!sq.eat("seek"))  api.onUserSeek(el.currentTime, el.paused); });
   el.addEventListener("waiting", () => {
     if (el.paused) return;
-    if (Date.now() - lastSeekAt < 2000) return;   // ordinary seek buffering
-    if (Date.now() - lastPlayAt < 2500) return;   // ordinary startup buffering
+    if (Date.now() - lastSeekAt < 2000) return;
+    if (Date.now() - lastPlayAt < 2500) return;
     api.onStall(el.currentTime);
   });
   return api;
 }
 
-/* ---- YouTube IFrame player. One lever: speed up to catch, else hard seek. ---- */
+/* ---- YouTube (unchanged) ---- */
 let ytApiPromise = null;
 function loadYTApi() {
   if (ytApiPromise) return ytApiPromise;
@@ -423,11 +393,6 @@ async function createYouTubePlayer(firstVideoId) {
   let lastReport = { mediaTime: 0, atServer: srvNow() };
   let pollLastT = 0, pollLastWall = 0, stallAccum = 0, lastPlayAt = 0, lastSeekAt = 0, soundOk = false, blockTimer = null;
 
-  /* Build the iframe ourselves so it carries allow="autoplay" from the very
-     first load — the Permissions Policy that delegates the page's autoplay
-     capability into the cross-origin YouTube frame. Without it, programmatic
-     playVideo() (even muted) is blocked in the receiver's browser, which shows
-     up as: pause/seek sync fine, play only ever starts locally. */
   {
     const frame = document.createElement("iframe");
     const qs = new URLSearchParams({
@@ -445,7 +410,7 @@ async function createYouTubePlayer(firstVideoId) {
     new YT.Player("ytplayer", {
       events: {
         onReady: (e) => {
-          yt = e.target;                 // `yt` isn't assigned until this promise resolves — use e.target
+          yt = e.target;
           ready = true;
           const rates = (yt.getAvailablePlaybackRates && yt.getAvailablePlaybackRates()) || [1];
           catchRate = rates.filter((r) => r > 1).sort((a, b) => a - b)[0] || null;
@@ -456,29 +421,23 @@ async function createYouTubePlayer(firstVideoId) {
     });
   });
 
-  const St = YT.PlayerState;   // UNSTARTED -1 · ENDED 0 · PLAYING 1 · PAUSED 2 · BUFFERING 3 · CUED 5
+  const St = YT.PlayerState;
 
   function onState(e) {
-    if (!ready) { prev = e.data; return; }   // ignore cue/buffer churn during construction (St/api still in TDZ)
+    if (!ready) { prev = e.data; return; }
     const st = e.data;
     if (st === St.BUFFERING) bufferedFrom = prev;
     if (st === St.PLAYING) {
-      /* A user press from a cold/paused player almost always runs
-         CUED/PAUSED → BUFFERING → PLAYING, so classify by where the
-         BUFFERING came FROM, not by the immediately previous state.
-         (This was THE bug: judging by prev===BUFFERING swallowed every
-         real user play, so it was never broadcast.) */
       const origin = prev === St.BUFFERING ? bufferedFrom : prev;
       if (sq.eat("play")) { wantPlaying = true; }
       else if (!wantPlaying && !sq.peek("pause")
                && (origin === St.PAUSED || origin === St.CUED || origin === St.UNSTARTED || origin === St.ENDED)) {
-        wantPlaying = true; soundOk = true; api.onUserPlay(yt.getCurrentTime());   // genuine user press → has sound
+        wantPlaying = true; soundOk = true; api.onUserPlay(yt.getCurrentTime());
       }
-      // origin PLAYING = seek-while-playing resume → the poll's jump detector handles it
     } else if (st === St.PAUSED) {
       if (sq.eat("pause")) { if (Date.now() - lastPlayAt > 1500) wantPlaying = false; }
       else if (Date.now() - lastPlayAt < 1500 || Date.now() - lastSeekAt < 1500) {
-        /* a blocked/aborted start or seek settling — not a user pause; ignore */
+        /* ignore */
       }
       else { wantPlaying = false; stopCatch(); api.onUserPause(yt.getCurrentTime()); }
     }
@@ -491,17 +450,16 @@ async function createYouTubePlayer(firstVideoId) {
     if (curRate !== 1) { curRate = 1; yt.setPlaybackRate(1); }
   }
   function startCatch() {
-    if (!catchRate) return false;                 // no >1 rate on this video → caller seeks
+    if (!catchRate) return false;
     if (!catching) { catching = true; curRate = catchRate; yt.setPlaybackRate(catchRate); }
     if (!catchTimer) catchTimer = setInterval(() => {
       if (api.paused()) { stopCatch(); return; }
       const peerNow = lastReport.mediaTime + (srvNow() - lastReport.atServer) / 1000;
-      if (peerNow - yt.getCurrentTime() <= YT_CATCHUP_STOP_S) stopCatch();   // caught up → 1×
+      if (peerNow - yt.getCurrentTime() <= YT_CATCHUP_STOP_S) stopCatch();
     }, 250);
     return true;
   }
 
-  /* No native 'seeked'/'waiting' on YT — poll currentTime for user seeks and stalls. */
   setInterval(() => {
     if (!ready) return;
     const st = yt.getPlayerState();
@@ -511,20 +469,15 @@ async function createYouTubePlayer(firstVideoId) {
     const dtWall = (wall - pollLastWall) / 1000;
     const expected = pollLastT + dtWall * (st === St.PLAYING ? curRate : 0);
     const jump = t - expected;
-    /* User scrubs must be caught in BUFFERING too: a scrub moves currentTime
-       the moment the drag lands, while the player is still buffering toward
-       it. Watching only PLAYING absorbed the new position silently — backward
-       jumps were never broadcast, and drift correction then dragged everyone
-       forward to the furthest player again ("can only seek forward" bug). */
     if ((st === St.PLAYING || st === St.BUFFERING) && Math.abs(jump) > YT_SEEK_JUMP_S) {
-      if (!sq.eat("seek")) { stopCatch(); api.onUserSeek(t, !wantPlaying); }   // abrupt jump = user scrub
+      if (!sq.eat("seek")) { stopCatch(); api.onUserSeek(t, !wantPlaying); }
       stallAccum = 0;
     } else if (st === St.PAUSED && Math.abs(t - pollLastT) > YT_SEEK_JUMP_S) {
-      if (!sq.eat("seek")) api.onUserSeek(t, true);                     // scrub while paused (YT has no seeked event)
+      if (!sq.eat("seek")) api.onUserSeek(t, true);
       stallAccum = 0;
     } else if (wantPlaying && st !== St.PAUSED && Math.abs(t - pollLastT) < 0.02
                && Date.now() - lastPlayAt > 2500 && Date.now() - lastSeekAt > 2000) {
-      stallAccum += dtWall;                        // time frozen while we expect play → ad/buffer
+      stallAccum += dtWall;
       if (stallAccum > YT_STALL_S) { stallAccum = 0; api.onStall(t); }
     } else {
       stallAccum = 0;
@@ -534,7 +487,7 @@ async function createYouTubePlayer(firstVideoId) {
 
   const api = {
     kind: "youtube",
-    _yt: () => yt,          // debug/console access to the raw IFrame player
+    _yt: () => yt,
     onUserPlay(){}, onUserPause(){}, onUserSeek(){}, onStall(){}, onBlocked(){},
     show() { $("ytwrap").classList.add("on"); $("video").style.display = "none"; },
     hide() { $("ytwrap").classList.remove("on"); },
@@ -547,23 +500,20 @@ async function createYouTubePlayer(firstVideoId) {
       wantPlaying = true;
       lastPlayAt = Date.now();
       sq.arm("play");
-      if (!soundOk) yt.mute();                      // no sound-gesture yet (the receiver) → try muted first
+      if (!soundOk) yt.mute();
       yt.playVideo();
       clearTimeout(blockTimer);
-      blockTimer = setTimeout(() => {               // verify it actually started — Brave & friends block
-        const st = yt.getPlayerState();             // even muted autoplay; then only a real click helps
+      blockTimer = setTimeout(() => {
+        const st = yt.getPlayerState();
         const going = st === St.PLAYING || st === St.BUFFERING;
         if (wantPlaying && !going) { sq.clear("play"); api.onBlocked(); }
-        else if (going && !soundOk) api.onBlocked();   // running but muted → offer the sound tap
+        else if (going && !soundOk) api.onBlocked();
       }, 800);
     },
     unblock() {
       soundOk = true; wantPlaying = true; lastPlayAt = Date.now();
       yt.unMute();
       sq.arm("play"); yt.playVideo();
-      /* Unmuting an autoplaying video makes the browser re-run its autoplay
-         check and PAUSE the player a beat later. We're inside a real click
-         here, so kick it once more — that play is gesture-backed and sticks. */
       setTimeout(() => {
         if (wantPlaying && api.paused()) { lastPlayAt = Date.now(); sq.arm("play"); yt.playVideo(); }
       }, 350);
@@ -580,12 +530,9 @@ async function createYouTubePlayer(firstVideoId) {
     },
     seek(t) {
       lastSeekAt = Date.now(); sq.arm("seek");
-      stopCatch();                       // a seek starts a fresh epoch — never keep chasing the old target
+      stopCatch();
       const st = yt.getPlayerState();
       if (!wantPlaying && (st === St.CUED || st === St.UNSTARTED || st === St.ENDED)) {
-        /* Per API docs, seekTo from these states STARTS playback — and racing a
-           pauseVideo() after it wedges the embed into a sound-only ghost state.
-           Re-cueing at the target time positions us without ever playing. */
         yt.cueVideoById({ videoId: curVideoId, startSeconds: Math.max(0, t) });
       } else {
         yt.seekTo(Math.max(0, t), true);
@@ -604,12 +551,12 @@ async function createYouTubePlayer(firstVideoId) {
     },
     correct(diff, expectedNow, msg) {
       lastReport = { mediaTime: msg.mediaTime, atServer: msg.atServer };
-      if (diff > YT_HARD_SEEK_S) {                 // far behind → jump forward
+      if (diff > YT_HARD_SEEK_S) {
         stopCatch(); api.seek(expectedNow + 0.15);
         log(`Resynced (was ${(diff * 1000) | 0} ms behind)`);
-      } else if (diff > YT_CATCHUP_MIN_S) {        // a bit behind → catch up (or seek if no fast rate)
+      } else if (diff > YT_CATCHUP_MIN_S) {
         if (!startCatch()) api.seek(expectedNow + 0.15);
-      } else {                                     // in sync or ahead → hold, let the other catch up
+      } else {
         stopCatch();
       }
     },
@@ -618,10 +565,8 @@ async function createYouTubePlayer(firstVideoId) {
   return api;
 }
 
-/* ---------------- active player + engine wiring ---------------- */
+/* ---- active player ---- */
 let player = null;
-
-/* Read-only debug hook (DevTools / automated tests): GT.player().time() etc. */
 window.GT = { S, player: () => player };
 
 const doPlay  = () => { if (player) player.play(); };
@@ -630,19 +575,15 @@ const setTime = (t) => { if (player) player.seek(t); };
 
 function wirePlayer(p) {
   p.onUserPlay = (t) => {
-    if (!S.joined) return;                 // solo before joining: just let it play
+    if (!S.joined) return;
     if (S.lastPlay) {
-      /* The room is already running — this press means "let me in", not
-         "restart everyone" (typical: playback was blocked here and the user
-         pressed the player's own ▶, which also grants the iframe its own
-         gesture → sound works from now on). Fall in line at the live spot. */
       const liveT = S.lastPlay.mediaTime + Math.max(0, (srvNow() - S.lastPlay.executeAt) / 1000);
       p.seek(liveT);
       status("");
       log("Joined the running playback");
       return;
     }
-    p.pause();                             // intercept → convert to a scheduled shared start
+    p.pause();
     requestSharedPlay(t);
   };
   p.onUserPause = (t) => {
@@ -659,7 +600,7 @@ function wirePlayer(p) {
       wsSend({ type: "seek", mediaTime: t, paused: true });
       log(`You jumped to ${fmtT(t)}`);
     } else {
-      p.pause();                           // seek while playing → brief shared pause + scheduled restart
+      p.pause();
       requestSharedPlay(t);
     }
   };
@@ -673,16 +614,26 @@ function wirePlayer(p) {
     log("Stalled on your side — synced pause sent");
   };
   p.onBlocked = () => {
-    const soundOnly = !p.paused();          // already playing (muted) → it only needs sound
+    const soundOnly = !p.paused();
     $("gestureBtn").textContent = soundOnly ? "🔊  Tap to turn on sound" : "▶  Click to start watching";
-    $("gestureOverlay").classList.toggle("soft", soundOnly);   // soft = don't black out the video
+    $("gestureOverlay").classList.toggle("soft", soundOnly);
     $("gestureOverlay").classList.add("on");
     if (!soundOnly) log("Your browser blocked the start — click the button to begin");
   };
   player = p;
 }
 
-/* ---------------- source parsing ---------------- */
+$("gestureBtn").addEventListener("click", () => {
+  $("gestureOverlay").classList.remove("on");
+  if (!player) return;
+  if (S.lastPlay) {
+    const liveT = S.lastPlay.mediaTime + Math.max(0, (srvNow() - S.lastPlay.executeAt) / 1000);
+    player.seek(liveT);
+  }
+  player.unblock();
+});
+
+/* ========== SOURCE PARSING ========== */
 function parsePixeldrain(u) {
   if (!/pixeldrain\.(net|com)$/.test(u.hostname)) return null;
   let m;
@@ -707,19 +658,31 @@ function parseYouTube(u) {
   if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) return { provider: "youtube", kind: "video", id, item: 0 };
   return null;
 }
+
+/* NEW: Direct video URL – any URL that is not handled above */
+function parseDirect(u) {
+  // Accept any valid URL as direct video source
+  return { provider: "direct", kind: "video", url: u.href, item: 0 };
+}
+
 function parseSource(input) {
   let u;
   try { u = new URL(input.trim()); } catch { return null; }
-  return parseYouTube(u) || parsePixeldrain(u);
+  // Try known providers first
+  const yt = parseYouTube(u);
+  if (yt) return yt;
+  const pd = parsePixeldrain(u);
+  if (pd) return pd;
+  // Everything else is treated as a direct video URL
+  return parseDirect(u);
 }
 
-/* Stream pixeldrain through our own server (see server.js proxyStream): a
-   browser <video> pointed straight at pixeldrain gets a 403 "embed_not_allowed"
-   on embed-locked lists. Same-origin means no CORS and no referer games. */
 const fileUrl = (fileId) => `${BASE}/api/pixeldrain/stream/${fileId}`;
 function sourceForItem(i) {
   const f = S.files[i];
-  return S.provider === "youtube" ? { videoId: f.videoId } : { src: fileUrl(f.id) };
+  if (S.provider === "youtube") return { videoId: f.videoId };
+  if (S.provider === "direct") return { src: f.url };
+  return { src: fileUrl(f.id) };
 }
 
 async function loadMetadata(ref) {
@@ -729,11 +692,21 @@ async function loadMetadata(ref) {
       const r = await fetch(`${BASE}/api/youtube/oembed/${ref.id}`);
       const j = await r.json();
       if (j && j.title) title = j.title;
-    } catch { /* title is optional */ }
+    } catch { /* optional */ }
     S.files = [{ videoId: ref.id, name: title || "YouTube video", mime: "video/youtube" }];
     document.title = (title || "YouTube") + " — Gleichtakt";
     return;
   }
+  if (ref.provider === "direct") {
+    // Extract a friendly name from the URL
+    let name = ref.url.split('/').pop() || "Direct video";
+    // Remove query string
+    name = name.split('?')[0];
+    S.files = [{ url: ref.url, name, mime: "video/mp4" }];
+    document.title = name + " — Gleichtakt";
+    return;
+  }
+  // pixeldrain
   if (ref.kind === "list") {
     const r = await fetch(`${BASE}/api/pixeldrain/list/${ref.id}`);
     const j = await r.json();
@@ -754,7 +727,7 @@ function renderEpisodes() {
   ul.innerHTML = "";
   S.files.forEach((f, i) => {
     const li = document.createElement("li");
-    const isVideo = (f.mime || "").startsWith("video");
+    const isVideo = (f.mime || "").startsWith("video") || f.url;
     if (!isVideo) li.className = "nonvideo";
     if (i === S.item) li.classList.add("active");
     const b = document.createElement("button");
@@ -780,8 +753,7 @@ function selectItem(i, { announce } = {}) {
   }
 }
 
-/* ---------------- clock sync ----------------
-   NTP-lite: several pings, keep the sample with the lowest RTT.          */
+/* ========== CLOCK SYNC & WEBSOCKET ========== */
 let pingSamples = [];
 function startClockSync() {
   pingSamples = [];
@@ -791,7 +763,7 @@ function startClockSync() {
     if (++sent < 6) setTimeout(one, 180);
   };
   one();
-  setInterval(one, 45000);             // re-sample occasionally against drift
+  setInterval(one, 45000);
 }
 function onPong(msg) {
   const t1 = Date.now();
@@ -803,9 +775,7 @@ function onPong(msg) {
   S.clockOffset = pingSamples[0].offset;
 }
 
-/* ---------------- websocket ---------------- */
 let ws = null, reconnectDelay = 1000;
-
 function wsSend(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
@@ -813,14 +783,12 @@ function wsSend(obj) {
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}${BASE}/ws`);
-
   ws.addEventListener("open", () => {
     $("connLight").classList.add("on");
     reconnectDelay = 1000;
     startClockSync();
     wsSend({ type: "join", room: S.room, name: S.name });
   });
-
   ws.addEventListener("close", () => {
     $("connLight").classList.remove("on");
     S.joined = false;
@@ -828,7 +796,6 @@ function connect() {
     setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 15000);
   });
-
   ws.addEventListener("message", (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     handle(msg);
@@ -838,7 +805,6 @@ function connect() {
 function handle(msg) {
   switch (msg.type) {
     case "pong": onPong(msg); break;
-
     case "joined": {
       S.selfId = msg.selfId;
       S.joined = true;
@@ -846,20 +812,16 @@ function handle(msg) {
       msg.peers.forEach((p) => S.peers.set(p.id, p.name));
       renderPeers();
       log(`Joined room ${S.room}`);
-      status(S.peers.size ? "" :
-        "Waiting for your co-viewer — send them the invite link (or open it in a second window to test).");
-      // Late-join catch-up from room state
+      status(S.peers.size ? "" : "Waiting for your co-viewer — send them the invite link (or open it in a second window to test).");
       if (msg.state) applyRoomState(msg.state);
       break;
     }
-
     case "peer-joined":
       S.peers.set(msg.id, msg.name);
       renderPeers();
       log(`${msg.name} joined`);
       status("");
       break;
-
     case "peer-left":
       S.peers.delete(msg.id);
       renderPeers();
@@ -867,13 +829,11 @@ function handle(msg) {
       $("meterState").textContent = "STANDBY";
       $("meterState").className = "state idle";
       break;
-
     case "play": {
       log(`${msg.from.name} pressed play (${fmtT(msg.mediaTime)})`);
       schedulePlay(msg.mediaTime, msg.executeAt);
       break;
     }
-
     case "pause": {
       clearTimeout(S.playTimer);
       S.lastPlay = null;
@@ -886,19 +846,16 @@ function handle(msg) {
       if (msg.reason === "buffer") status(`${msg.from.name}'s connection is buffering. Press play when they're ready.`);
       break;
     }
-
     case "seek": {
       setTime(msg.mediaTime);
       log(`${msg.from.name} jumped to ${fmtT(msg.mediaTime)}`);
       break;
     }
-
     case "load": {
       selectItem(msg.item, { announce: false });
       log(`${msg.from.name} switched to “${S.files[msg.item]?.name || "episode " + (msg.item + 1)}”`);
       break;
     }
-
     case "report": onPeerReport(msg); break;
   }
 }
@@ -910,7 +867,6 @@ function applyRoomState(st) {
     if (st.paused) {
       setTime(st.mediaTime || 0);
     } else {
-      // room is playing: jump to where they are *now* and start
       setTime((st.mediaTime || 0) + Math.max(0, (srvNow() - st.stateAt) / 1000));
       doPlay();
     }
@@ -933,14 +889,7 @@ function renderPeers() {
   }
 }
 
-/* ---------------- playback orchestration ----------------
-   Nobody ever plays "now". A play becomes: "start at media time M when the
-   *server* clock reads T". Both sides convert T to their local clock via
-   the measured offset — network latency asymmetry cancels out.
-   A pause is the opposite trick: the *initiator's* exact media time is the
-   truth, and everyone (initiator included) sits exactly there afterwards,
-   so every pause doubles as a perfect re-sync.                            */
-
+/* ========== PLAYBACK ORCHESTRATION ========== */
 function requestSharedPlay(fromTime) {
   const executeAt = srvNow() + PLAY_LEAD_MS;
   wsSend({ type: "play", mediaTime: fromTime, executeAt });
@@ -953,7 +902,6 @@ function schedulePlay(mediaTime, executeAt) {
   S.lastPlay = { mediaTime, executeAt };
   const delay = executeAt - srvNow();
   if (delay <= 0) {
-    // message arrived late: start immediately, compensated
     setTime(mediaTime + (-delay) / 1000);
     doPlay();
   } else {
@@ -962,30 +910,7 @@ function schedulePlay(mediaTime, executeAt) {
   }
 }
 
-/* User play/pause/seek and buffer stalls arrive as adapter callbacks wired in
-   wirePlayer(); the adapter has already told user actions apart from our own
-   programmatic ones, so there's no per-element event handling left here. */
-
-/* This click IS the user gesture the browser wants. Start playback inside it,
-   and if the room has been running for a while, jump to where it is NOW so a
-   late click still lands in sync. */
-$("gestureBtn").addEventListener("click", () => {
-  $("gestureOverlay").classList.remove("on");
-  if (!player) return;
-  if (S.lastPlay) {
-    const liveT = S.lastPlay.mediaTime + Math.max(0, (srvNow() - S.lastPlay.executeAt) / 1000);
-    player.seek(liveT);
-  }
-  player.unblock();
-});
-
-/* ---------------- drift correction ----------------
-   While playing, each side reports (mediaTime, serverTime). The receiver
-   extrapolates where the sender is *right now* and compares. Only the
-   non-conductor corrects (conductor = lowest client id), so the two sides
-   never chase each other. Small drift → playbackRate nudge (inaudible,
-   invisible); large drift → one hard seek.                                */
-
+/* ========== DRIFT CORRECTION ========== */
 function isConductor() {
   let min = S.selfId;
   for (const id of S.peers.keys()) min = Math.min(min, id);
@@ -999,14 +924,11 @@ setInterval(() => {
 
 function onPeerReport(msg) {
   if (!player || !msg.playing || player.paused()) return;
-  // A report sampled before the current play epoch (e.g. in flight during a
-  // backward seek) describes the OLD position — correcting toward it would
-  // yank us right back. Drop it; a fresh one arrives within 2 s.
   if (S.lastPlay && msg.atServer < S.lastPlay.executeAt) return;
   const expectedPeerNow = msg.mediaTime + (srvNow() - msg.atServer) / 1000;
-  const diff = expectedPeerNow - player.time();       // >0 → I'm behind
+  const diff = expectedPeerNow - player.time();
   updateMeter(diff);
-  player.correct(diff, expectedPeerNow, msg);         // each adapter runs its own strategy
+  player.correct(diff, expectedPeerNow, msg);
 }
 
 function updateMeter(diff) {
@@ -1021,14 +943,21 @@ function updateMeter(diff) {
   stateEl.className = "state " + cls;
   stateEl.textContent = label;
   const needle = $("needle");
-  const pos = clamp(ms / 250, -1, 1);   // ±250 ms maps to the strip's width
+  const pos = clamp(ms / 250, -1, 1);
   needle.style.left = (50 + pos * 46) + "%";
   needle.style.background = color;
 }
 
-/* ---------------- room key & invite ---------------- */
+/* ========== ROOM KEY & INVITE ========== */
 async function computeRoomKey(ref) {
-  const canonical = ref.provider === "youtube" ? `yt:${ref.id}` : `pd:${ref.kind}:${ref.id}`;
+  let canonical;
+  if (ref.provider === "youtube") {
+    canonical = `yt:${ref.id}`;
+  } else if (ref.provider === "direct") {
+    canonical = `direct:${ref.url}`; // full URL as part of hash
+  } else {
+    canonical = `pd:${ref.kind}:${ref.id}`;
+  }
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 }
@@ -1048,7 +977,7 @@ $("copyInvite").addEventListener("click", async () => {
   setTimeout(() => { $("copyInvite").textContent = "Copy invite link"; }, 1800);
 });
 
-/* ---------------- setup flow ---------------- */
+/* ========== SETUP FLOW ========== */
 $("joinBtn").addEventListener("click", startSession);
 $("srcInput").addEventListener("keydown", (e) => { if (e.key === "Enter") startSession(); });
 $("nameInput").addEventListener("keydown", (e) => { if (e.key === "Enter") startSession(); });
@@ -1057,7 +986,7 @@ async function startSession() {
   const msgEl = $("setupMsg");
   msgEl.textContent = "";
   const ref = parseSource($("srcInput").value);
-  if (!ref) { msgEl.textContent = "That doesn't look like a pixeldrain or YouTube link."; return; }
+  if (!ref) { msgEl.textContent = "That doesn't look like a valid link."; return; }
   S.name = $("nameInput").value.trim() || "Viewer";
   $("joinBtn").disabled = true;
   try {
@@ -1073,37 +1002,33 @@ async function startSession() {
   $("roomKeyLabel").textContent = "room " + S.room;
   $("ticket").classList.add("on");
 
-  // first playable item, honoring #item=N (pixeldrain lists)
   let item = ref.item || 0;
-  if (!S.files[item] || !(S.files[item].mime || "").startsWith("video")) {
-    item = S.files.findIndex((f) => (f.mime || "").startsWith("video"));
-    if (item < 0) { msgEl.textContent = "No video found in this link."; $("joinBtn").disabled = false; return; }
+  if (!S.files[item] || !(S.files[item].mime || "").startsWith("video") && !S.files[item].url) {
+    item = S.files.findIndex((f) => (f.mime || "").startsWith("video") || f.url);
+    if (item < 0) { msgEl.textContent = "No playable content found in this link."; $("joinBtn").disabled = false; return; }
   }
 
-  // Reveal the player first so the (YouTube) container has real dimensions,
-  // then build the adapter for this provider and load the chosen item.
   $("setup").style.display = "none";
   $("player").classList.add("on");
   renderPeers();
+
   try {
     if (ref.provider === "youtube") {
       $("video").style.display = "none";
       $("ytwrap").classList.add("on");
       wirePlayer(await createYouTubePlayer(S.files[item].videoId));
     } else {
+      // pixeldrain OR direct – both use Html5Player
       wirePlayer(Html5Player($("video")));
       player.show();
+      selectItem(item, { announce: false });
     }
+    connect();
   } catch (err) {
     status("Couldn't start the player: " + err.message);
-    return;
   }
-  selectItem(item, { announce: false });
-  connect();
 }
 
-/* Invite links prefill the form — the Join click is also the user gesture
-   browsers require before video.play() is allowed. */
 (function initFromHash() {
   const m = location.hash.match(/src=([^&]+)/);
   if (m) {
