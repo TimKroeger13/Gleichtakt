@@ -10,12 +10,14 @@ failed.
 Gleichtakt is a watch-together tool: two browsers open the same link, land in
 the same "room" (derived from a SHA-256 hash of the link, no key exchange),
 and play/pause/seek are mirrored between them with drift correction so both
-sides see the same frame within ~tens of ms. It currently supports two
-sources: **pixeldrain** (direct `<video>` streaming) and **YouTube** (IFrame
-API). Zero build step — the entire frontend is one file,
-`public/index.html` (HTML+CSS+vanilla JS). Backend is `server.js`, a plain
-Node `http` server plus a `ws` WebSocket relay — no framework, `ws` is the
-only dependency.
+sides see the same frame within ~tens of ms. It currently supports pixeldrain
+(direct `<video>` streaming), YouTube (IFrame API), and direct/HLS video
+URLs. Zero build step — the full-viewer frontend is `public/index.html`
+(HTML+CSS+vanilla JS), with UI-free shared logic (link parsing, room keys,
+WebSocket client, orchestration) factored into `public/sync-core.js` and
+also used by the separate `public/remote.html` control page. Backend is
+`server.js`, a plain Node `http` server plus a `ws` WebSocket relay — no
+framework, `ws` is the only dependency.
 
 Full architecture, the WebSocket protocol table, and the sync algorithm are
 documented in `ARCHITECTURE.md` — read that before writing any sync-related
@@ -72,7 +74,7 @@ one, this is a real "third provider" and should be built the same way
 YouTube was: a full adapter (`time()/duration()/paused()/ready()/setRate()/
 play()/pause()/seek()/load()/whenReady()/correct()`) implementing the same
 contract `Html5Player` and `createYouTubePlayer` do in `public/index.html`
-(search for `Player adapters — uniform API the engine drives`). Check the
+(search for `PLAYER ADAPTERS`). Check the
 site's API docs for how it reports current time and state changes, and
 expect the same class of gotchas YouTube had (autoplay blocking, no native
 `seeked` event, coarse rate control) — ARCHITECTURE.md's "YouTube support"
@@ -97,27 +99,36 @@ in order of preference:
 ## Where to make changes (if you proceed)
 
 These are the exact touchpoints the YouTube and (reverted) Filmo diffs both
-had to change in `public/index.html` — use them as your checklist:
+had to change — use them as your checklist. Most parsing/state logic now
+lives in `public/sync-core.js` (shared with `remote.html`); DOM/adapter code
+stays in `public/index.html`:
 
-- **CSS**: a wrapper `div` + `.on` visibility toggle, same pattern as
-  `#ytwrap`/`#ytwrap.on`.
-- **Markup**: a new wrapper element inside `.screenbox`, alongside `#video`
-  and `#ytwrap`.
-- **`srcInput` placeholder** and the "doesn't look like a ... link" error
-  message in `startSession()`.
-- **A `parseX(u)` function** (see `parseYouTube`/`parsePixeldrain`) returning
-  `{ provider, kind, id, item }`, chained into `parseSource()`.
-- **`sourceForItem(i)`** — how to build the thing the adapter's `load()`
-  receives.
-- **`loadMetadata(ref)`** — populate `S.files` and `document.title`.
-- **`computeRoomKey(ref)`** — extend the canonical string switch
-  (`provider:kind:id` pattern) so room keys stay stable and unique per
-  provider.
-- **`startSession()`** — branch that constructs your adapter and calls
-  `wirePlayer(...)`.
-- **The adapter itself** — full implementation for Path A, honestly
-  degraded stub for Path B (and if B, make sure `wirePlayer`'s callbacks are
-  never wired to fire misleading events).
+- **CSS** (`index.html`): a wrapper `div` + `.on` visibility toggle, same
+  pattern as `#ytwrap`/`#ytwrap.on`.
+- **Markup** (`index.html`): a new wrapper element inside `.screenbox`,
+  alongside `#video` and `#ytwrap`.
+- **`srcInput` placeholder** (`index.html`) and the "doesn't look like a ...
+  link" error message in `startSession()`.
+- **A `parseX(u)` function** (`sync-core.js`, see `parseYouTube`/
+  `parsePixeldrain`) returning `{ provider, kind, id, item }`, chained into
+  `parseSource()`.
+- **`sourceForItem(i)`** (`sync-core.js`) — how to build the thing the
+  adapter's `load()` receives.
+- **`loadMetadata(ref)`** (`sync-core.js`) — populate `S.files` and
+  `document.title`.
+- **`computeRoomKey(ref)`** (`sync-core.js`) — extend the canonical string
+  switch (`provider:kind:id` pattern) so room keys stay stable and unique
+  per provider.
+- **`startSession()`** (`index.html`) — branch that constructs your adapter
+  and calls `wirePlayer(...)`.
+- **The adapter itself** (`index.html`) — full implementation for Path A,
+  honestly degraded stub for Path B (and if B, make sure `wirePlayer`'s
+  callbacks are never wired to fire misleading events). Note that
+  `remote.html`'s `HeadlessPlayer` is a legitimate *no-DOM* adapter, but it's
+  fully functional (it drives real play/pause/seek broadcasts) — it is not
+  an example of the "syntactically satisfies the interface but does nothing"
+  anti-pattern this document warns against; don't cite it as precedent for a
+  Path B stub.
 
 ## Verifying you didn't break anything
 
@@ -139,8 +150,9 @@ Path B) — don't just confirm the iframe renders.
 
 ## Conventions to respect (from ARCHITECTURE.md, still current)
 
-- Zero-build vanilla JS; keep the frontend a single file unless it grows
-  past ~1200 lines (it's currently ~870 lines of script).
+- Zero-build vanilla JS; keep any one file under ~1200 lines — split further
+  (another plain `<script src="…">`, no bundler) rather than let one sprawl,
+  same reasoning that produced the `sync-core.js` split.
 - `ws` stays the only runtime dependency — don't add packages for this.
 - Any new server-side proxy route (metadata, oEmbed-style lookups, etc.)
   must strictly validate its path parameter like the existing

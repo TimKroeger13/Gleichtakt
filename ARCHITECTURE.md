@@ -17,20 +17,29 @@ Browser A ──┐                        ┌── Browser B
                               playback state)        /api/pixeldrain/file/:id/info)
 ```
 
-The sync engine is player-agnostic — it only deals in seconds of media time
-and server time. Concrete video sources sit behind a small **adapter** in
-`public/index.html` (search for `PLAYER ADAPTERS`), each exposing the same
-API (`time()/duration()/paused()/ready()/setRate()/play()/pause()/seek()/
-load()/whenReady()/correct()`) and turning *user* actions into engine
-callbacks (`onUserPlay/Pause/Seek/Stall`):
+Three static files, no build step:
 
-- **`Html5Player(el)`** — pixeldrain and direct video URLs. Plain `<video>`,
-  fine `playbackRate` nudging for drift correction. Also handles HLS
-  (`.m3u8`) streams: if the browser has no native HLS support (i.e. not
-  Safari), it lazy-loads `hls.js` from a CDN and feeds it through
+| File | Purpose |
+|---|---|
+| `public/sync-core.js` | UI-free shared core: link parsing, room keys, metadata fetch, the WebSocket client, clock sync, and the play/pause/seek orchestration (`requestSharedPlay`/`schedulePlay`/`applyRoomState`/…). Loaded as a plain classic `<script src="sync-core.js">` by both pages below, so its top-level declarations (`S`, `connect`, `player`, …) are directly usable by name in each page's own inline script — same shared scope as if it were all one file, no import/export needed. |
+| `public/index.html` | Full-viewer page: real player adapters (`Html5Player`, `createYouTubePlayer`), the sync meter/drift correction, episode list, session log. |
+| `public/remote.html` | Lean, mobile-optimized remote-control page — see "Remote control" below. Never loads any of `index.html`'s player-adapter code. |
+
+The sync engine is player-agnostic — it only deals in seconds of media time
+and server time. Concrete video sources sit behind a small **adapter**, each
+exposing the same API (`time()/duration()/paused()/ready()/setRate()/play()/
+pause()/seek()/load()/whenReady()/correct()`) and turning *user* actions into
+engine callbacks (`onUserPlay/Pause/Seek/Stall`):
+
+- **`Html5Player(el)`** (`index.html`) — pixeldrain and direct video URLs.
+  Plain `<video>`, fine `playbackRate` nudging for drift correction. Also
+  handles HLS (`.m3u8`) streams: if the browser has no native HLS support
+  (i.e. not Safari), it lazy-loads `hls.js` from a CDN and feeds it through
   `MediaSource` instead of setting `src` directly.
-- **`createYouTubePlayer(id)`** — YouTube IFrame API, loaded lazily only when
-  a YouTube link is used.
+- **`createYouTubePlayer(id)`** (`index.html`) — YouTube IFrame API, loaded
+  lazily only when a YouTube link is used.
+- **`HeadlessPlayer()`** (`remote.html`) — no real media at all; see "Remote
+  control" below.
 
 ### Pixeldrain facts
 
@@ -61,6 +70,87 @@ loaded lazily from a CDN (same pattern as the YouTube IFrame API), so it adds
 no npm dependency. Basic fatal-error recovery is wired up per the library's
 documented pattern: network errors retry, media errors call
 `recoverMediaError()`, anything else tears the instance down and logs it.
+
+### Remote control
+
+`remote.html` lets a device join a room purely to send play/pause/seek
+commands — e.g. a phone controlling a PC that's plugged into a TV — without
+ever loading the video. It's reached from `index.html`'s setup screen via a
+second button ("Join as remote control") next to "Load & join room": both
+buttons parse the same pasted link, but the remote one navigates straight to
+`remote.html#src=<encoded link>&name=<encoded name>` instead of loading a
+player, so `remote.html` never needs its own link-entry form.
+
+No server-side changes were needed for this — `server.js` already relays
+`play`/`pause`/`seek`/`load` to every other client in the room regardless of
+what kind of client it is. A remote is just another WebSocket client sending
+the exact same message shapes a real viewer would.
+
+**`HeadlessPlayer()`** satisfies the adapter contract with no real media
+behind it:
+- `time()` — while playing, extrapolated from `S.lastPlay` (the same formula
+  used throughout `sync-core.js`); while paused, a locally-held `pausedAt`.
+- `paused()` — `!S.lastPlay`.
+- `play()/pause()/setRate()/load()/show()/hide()/correct()` — no-ops, nothing
+  to control.
+- `ready()` — always `false`, which doubles as an opt-out: the shared
+  outbound `report` interval in `sync-core.js` is gated on `player.ready()`,
+  so a remote never sends (meaningless) drift reports.
+- `whenReady(cb)` — calls `cb()` immediately, nothing to buffer.
+
+**The one thing to get right when touching this adapter:** `pausedAt` is a
+*second* source of truth alongside `S.lastPlay`, something no DOM-backed
+adapter needs (a real `<video>`/iframe just *is* the source of truth for its
+own position). A real adapter's `onUserPause`/`onUserSeek(t, paused=true)`
+never call `seek()` themselves, because the native pause/seeked event that
+triggered them already left `el.currentTime` at `t`. `remote.html`'s
+`wireRemote()` — the headless counterpart to `index.html`'s `wirePlayer()` —
+has no such event, so both of those callbacks call `p.seek(t)` explicitly to
+update `pausedAt`. Forgetting this is the exact bug that made two consecutive
+"+5s" taps while paused both compute from the same stale position instead of
+compounding.
+
+**`applyRoomState`** (in `sync-core.js`) needed one fix to support a remote
+resuming into an already-playing room: it previously never set `S.lastPlay`
+in its "not paused" branch, which real adapters didn't notice (they read
+their own element's state), but left `HeadlessPlayer.paused()` permanently
+and incorrectly `true` for a late-joining remote. Fixed by reconstructing
+`S.lastPlay = { mediaTime: st.mediaTime || 0, executeAt: st.stateAt }` — a
+1:1 mapping, since `server.js` already stores `stateAt` as the original
+`executeAt` (`server.js:228`). This also fixes a latent issue for ordinary
+late-joining full viewers: `onPeerReport`'s stale-report guard
+(`if (S.lastPlay && msg.atServer < S.lastPlay.executeAt) return;`) was
+silently inert for them before this fix, since `S.lastPlay` was never set on
+join.
+
+**Known limitation — conductor election.** `isConductor()` (`index.html`)
+picks the room's lowest client id with no regard for whether that client
+actually reports drift. In a room with **two or more real screens plus a
+remote**, if the remote happens to have the lowest id, both real screens
+would treat each other as non-conductor and could reintroduce the mutual-chasing
+problem the conductor scheme exists to prevent (see design decision #4
+below) — because the remote, whose `ready()` is always `false`, never sends
+a report to correct against. This doesn't affect the primary 1-screen +
+1-remote case (there's only one reporter either way). Not fixed for v1;
+would need an explicit role flag to exclude non-reporting clients from the
+election.
+
+**Known limitation — secure context.** `computeRoomKey` needs
+`crypto.subtle`, unavailable outside `localhost`/`https://` (see "Room keys"
+below) — this already applied to `index.html`, but the most natural
+remote-control setup (PC plugged into a TV, phone on the same Wi-Fi) invites
+testing over a bare LAN `http://` address more than the original
+watch-with-a-friend case does. `remote.html` surfaces a clear message if
+`computeRoomKey` throws, but the underlying fix is the same as always: serve
+over HTTPS (or test on `localhost`).
+
+**Not implemented (v1 scope, by design):** converting an already-open
+full-viewer session into remote-only mid-session (tearing down a live
+`Html5Player`/YouTube adapter and replacing it with a `HeadlessPlayer`) —
+the remote role can currently only be chosen on a fresh join. Also no
+wake-lock (`navigator.wakeLock.request('screen')`) yet, so a remote sitting
+idle between taps is a candidate for the phone's screen-timeout — a cheap
+follow-up if it turns out to matter in practice.
 
 ### YouTube support
 
@@ -211,10 +301,18 @@ Note: `crypto.subtle` requires a secure context — `localhost` counts, plain
 
 ## Conventions for future changes
 
-- Zero-build vanilla JS; keep the frontend a single file unless it grows past
-  ~1200 lines.
+- Zero-build vanilla JS. Shared, UI-free logic belongs in `sync-core.js`;
+  each page's own `<script>` should stay focused on its DOM and adapters.
+  Keep any single file from growing past ~1200 lines — split further
+  (another plain `<script src="…">`, no bundler) rather than let one file
+  sprawl.
 - Only runtime dependency: `ws`. Prefer it stays that way — third-party
   client libraries (YouTube IFrame API, `hls.js`) are lazy-loaded from a CDN
   instead, never added to `package.json`.
 - All timing math in **server time**; convert at the edges via `srvNow()`.
 - After protocol changes, extend `test-sync.js` and keep it green.
+- A new page that joins a room (like `remote.html`) doesn't need server
+  changes — `server.js` relays messages to every client in a room regardless
+  of role. Only add server-side awareness of "kind of client" if a feature
+  genuinely needs it (e.g. excluding non-reporting clients from conductor
+  election, see "Remote control" above) — don't add it preemptively.

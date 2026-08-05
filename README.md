@@ -23,6 +23,10 @@ in the same room automatically.
 - **Video never touches the server** — pixeldrain and direct sources stream
   straight from their origin to your browser; only small JSON control
   messages (play/pause/seek/drift reports) go through the relay.
+- **Remote control mode** — join a room as a lean, mobile-optimized button
+  pad (▶/⏸, ±5s, ±10s) instead of loading the video — handy for controlling
+  a PC plugged into a TV from your phone, solo or in a group, without
+  spending mobile data on a stream you're not even watching.
 
 ## How it works
 
@@ -61,6 +65,11 @@ Same link ⇒ same room (a hash of the link), so no key exchange is needed.
 Alternatively, use **Copy invite link** once you've joined and send that
 instead — it opens straight into the same room.
 
+Only there to hit play/pause/skip — say, controlling a PC plugged into your
+TV from your phone? Paste the same link and tap **Join as remote control**
+instead of **Load & join room**: a lean button pad that never downloads the
+video.
+
 Run the protocol test suite with `node test-sync.js` (should print `12/12 passed`).
 
 ## Deployment
@@ -94,7 +103,9 @@ Zero build step, zero framework:
 | File | Purpose |
 |---|---|
 | `server.js` | Node `http` server: static files, pixeldrain metadata proxy, WebSocket room relay. Only runtime dependency: `ws`. |
-| `public/index.html` | The entire frontend — HTML, CSS and vanilla JS in one file. |
+| `public/sync-core.js` | Shared, UI-free logic (link parsing, room keys, WebSocket client, sync orchestration) used by both pages below. |
+| `public/index.html` | The full-viewer frontend — video playback, sync meter, episode list. |
+| `public/remote.html` | The lean remote-control page — button pad only, no video. |
 | `test-sync.js` | Integration test: boots the server, simulates multiple clients, asserts the full relay protocol. |
 | `Dockerfile`, `docker-compose.yml` | Container deployment. |
 

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0">
+<meta name="theme-color" content="#10131a">
+<title>Gleichtakt — remote</title>
+<style>
+  :root {
+    --bg: #10131a;
+    --panel: #171c24;
+    --panel-edge: #29313d;
+    --ink: #e8ebf1;
+    --dim: #8b93a3;
+    --velvet: #5f7fc4;
+    --velvet-hi: #7896d6;
+    --brass: #c9b489;
+    --good: #6cc19a;
+    --alarm: #cf7f76;
+    --mono: "IBM Plex Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    background-image: radial-gradient(ellipse 120% 70% at 50% -10%, #1b2233 0%, var(--bg) 60%);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column;
+    min-height: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 14px 18px;
+    border-bottom: 1px solid var(--panel-edge);
+  }
+  .wordmark { font-weight: 600; font-size: 17px; color: var(--brass); }
+  .connwrap { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
+  .conndot { width: 9px; height: 9px; border-radius: 50%; background: var(--alarm); flex: none; }
+  .conndot.on { background: var(--good); box-shadow: 0 0 8px rgba(108,193,154,.55); }
+
+  main {
+    flex: 1; display: flex; flex-direction: column;
+    padding: 18px 18px 28px; gap: 16px;
+    max-width: 480px; margin: 0 auto; width: 100%;
+  }
+
+  #fallback { display: none; margin-top: 12vh; text-align: center; color: var(--dim); padding: 0 12px; }
+  #fallback.on { display: block; }
+  #fallback a { color: var(--brass); }
+
+  #remoteMain { display: none; flex-direction: column; gap: 16px; }
+  #remoteMain.on { display: flex; }
+
+  #titleLine {
+    font-size: 15px; font-weight: 600; text-align: center;
+    padding: 2px 6px; min-height: 1.4em;
+  }
+  #peersLine { text-align: center; font-size: 12.5px; color: var(--dim); min-height: 1.2em; }
+
+  .navrow { display: none; align-items: center; justify-content: center; gap: 14px; }
+  .navrow.on { display: flex; }
+  .navrow button {
+    background: var(--panel); border: 1px solid var(--panel-edge); color: var(--ink);
+    border-radius: 8px; padding: 10px 16px; font-size: 14px;
+  }
+  .navrow button:disabled { opacity: .4; cursor: default; }
+  #navLabel { font-size: 12.5px; color: var(--dim); min-width: 70px; text-align: center; }
+
+  #toggleBtn {
+    width: 100%; padding: 30px 0;
+    background: var(--velvet); border: none; border-radius: 16px;
+    color: var(--ink); font-weight: 700; font-size: 26px; letter-spacing: .02em;
+    transition: background .15s ease;
+  }
+  #toggleBtn:active { background: var(--velvet-hi); }
+  #toggleBtn:disabled { opacity: .5; cursor: wait; }
+
+  .skiprow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .skiprow button {
+    padding: 22px 0;
+    background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 12px;
+    color: var(--ink); font-weight: 600; font-size: 17px;
+  }
+  .skiprow button:active { border-color: var(--brass); }
+
+  #statusLine { text-align: center; font-size: 13px; color: var(--dim); min-height: 1.4em; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wordmark">Gleichtakt <span style="color:var(--dim); font-weight:400;">remote</span></div>
+  <div class="connwrap"><div class="conndot" id="connDot"></div><span id="connLabel">offline</span></div>
+</header>
+
+<main>
+  <div id="fallback">
+    Open this page through Gleichtakt's <strong>“Join as remote control”</strong>
+    button — it needs to know which room to control.
+    <br><br><a href="./">← Back to Gleichtakt</a>
+  </div>
+
+  <div id="remoteMain">
+    <div id="titleLine"></div>
+    <div id="peersLine"></div>
+
+    <div class="navrow" id="navRow">
+      <button id="prevBtn" type="button">‹ Prev</button>
+      <span id="navLabel"></span>
+      <button id="nextBtn" type="button">Next ›</button>
+    </div>
+
+    <button id="toggleBtn" type="button" disabled>▶ Play</button>
+
+    <div class="skiprow">
+      <button id="back10" type="button">« 10s</button>
+      <button id="back5" type="button">« 5s</button>
+      <button id="fwd5" type="button">5s »</button>
+      <button id="fwd10" type="button">10s »</button>
+    </div>
+
+    <div id="statusLine"></div>
+  </div>
+</main>
+
+<script src="sync-core.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   Gleichtakt — remote control page.
+
+   No real player anywhere: HeadlessPlayer satisfies the same adapter
+   contract Html5Player/createYouTubePlayer do (see sync-core.js and
+   index.html), but nothing is ever downloaded or decoded here — it just
+   tracks the room's playback position from WebSocket messages so the
+   ±5s/±10s buttons know what to compute relative to.
+   ===================================================================== */
+
+function setStatus(text) { $("statusLine").textContent = text || ""; }
+function setTitle(text) { $("titleLine").textContent = text || ""; }
+function setConnected(on) {
+  $("connDot").classList.toggle("on", on);
+  $("connLabel").textContent = on ? "connected" : "offline";
+}
+
+function renderPeers() {
+  const names = [S.name, ...S.peers.values()];
+  $("peersLine").textContent = names.join(" · ");
+}
+
+function renderNav() {
+  const multi = S.files.length > 1;
+  $("navRow").classList.toggle("on", multi);
+  if (!multi) return;
+  $("navLabel").textContent = (S.item + 1) + " / " + S.files.length;
+  $("prevBtn").disabled = S.item <= 0;
+  $("nextBtn").disabled = S.item >= S.files.length - 1;
+}
+
+function gotoItem(i) {
+  if (i < 0 || i >= S.files.length) return;
+  if (!applyItemChange(i)) return;
+  setTitle(S.files[i].name);
+  renderNav();
+  if (S.joined) wsSend({ type: "load", item: i });
+}
+$("prevBtn").addEventListener("click", () => gotoItem(S.item - 1));
+$("nextBtn").addEventListener("click", () => gotoItem(S.item + 1));
+
+/* ========== headless "player" ==========
+   Tracks position purely from shared state: S.lastPlay while playing
+   (extrapolated, same formula the real adapters use), a locally-held
+   pausedAt otherwise. pausedAt is a second source of truth that a real
+   <video>/iframe wouldn't need — every mutation path here (onUserPause,
+   onUserSeek's paused branch) MUST call seek() explicitly to keep it
+   correct, since there's no native element to read it back from. */
+function HeadlessPlayer() {
+  let pausedAt = 0;
+  const api = {
+    kind: "headless",
+    onUserPlay(){}, onUserPause(){}, onUserSeek(){}, onStall(){}, onBlocked(){},
+    show() {}, hide() {},
+    time() {
+      if (S.lastPlay) return S.lastPlay.mediaTime + Math.max(0, (srvNow() - S.lastPlay.executeAt) / 1000);
+      return pausedAt;
+    },
+    duration() { return 0; },
+    paused() { return !S.lastPlay; },
+    ready() { return false; },
+    setRate() {},
+    play() {},
+    pause() {},
+    seek(t) { pausedAt = Math.max(0, t); },
+    load() {},
+    whenReady(cb) { cb(); },
+    correct() {},
+  };
+  return api;
+}
+
+function updateToggle() {
+  if (!player) return;
+  const btn = $("toggleBtn");
+  btn.disabled = false;
+  btn.textContent = player.paused() ? "▶ Play" : "⏸ Pause";
+}
+
+/* Mirrors wirePlayer() in index.html, adapted for a headless adapter and
+   this page's minimal UI (button state instead of log lines/sync meter). */
+function wireRemote(p) {
+  p.onUserPlay = (t) => {
+    if (!S.joined) return;
+    if (S.lastPlay) {
+      const liveT = S.lastPlay.mediaTime + Math.max(0, (srvNow() - S.lastPlay.executeAt) / 1000);
+      p.seek(liveT);
+    } else {
+      p.pause();
+      requestSharedPlay(t);
+    }
+    setStatus("");
+    updateToggle();
+  };
+  p.onUserPause = (t) => {
+    if (!S.joined) return;
+    clearTimeout(S.playTimer);
+    S.lastPlay = null;
+    p.seek(t);
+    p.setRate(1);
+    wsSend({ type: "pause", mediaTime: t });
+    updateToggle();
+  };
+  p.onUserSeek = (t, paused) => {
+    if (!S.joined) return;
+    if (paused) {
+      p.seek(t);
+      wsSend({ type: "seek", mediaTime: t, paused: true });
+    } else {
+      p.pause();
+      requestSharedPlay(t);
+    }
+    updateToggle();
+  };
+  player = p;
+}
+
+$("toggleBtn").addEventListener("click", () => {
+  if (!player) return;
+  if (player.paused()) player.onUserPlay(player.time());
+  else player.onUserPause(player.time());
+});
+function skip(delta) {
+  if (!player) return;
+  const target = clamp(player.time() + delta, 0, Infinity);
+  player.onUserSeek(target, player.paused());
+}
+$("back10").addEventListener("click", () => skip(-10));
+$("back5").addEventListener("click", () => skip(-5));
+$("fwd5").addEventListener("click", () => skip(5));
+$("fwd10").addEventListener("click", () => skip(10));
+
+/* ========== incoming messages ========== */
+function handle(msg) {
+  switch (msg.type) {
+    case "pong": onPong(msg); break;
+    case "joined": {
+      applyJoined(msg);
+      renderPeers();
+      setStatus(S.peers.size ? "" : "Waiting for the screen to join…");
+      if (msg.state) applyRoomState(msg.state, { onItemChange: (i) => { setTitle(S.files[i].name); renderNav(); } });
+      updateToggle();
+      break;
+    }
+    case "peer-joined":
+      applyPeerJoined(msg);
+      renderPeers();
+      setStatus("");
+      break;
+    case "peer-left":
+      applyPeerLeft(msg);
+      renderPeers();
+      break;
+    case "play":
+      schedulePlay(msg.mediaTime, msg.executeAt);
+      updateToggle();
+      break;
+    case "pause":
+      applyPause(msg);
+      updateToggle();
+      break;
+    case "seek":
+      applySeek(msg);
+      break;
+    case "load":
+      if (applyItemChange(msg.item)) { setTitle(S.files[msg.item]?.name); renderNav(); }
+      break;
+  }
+}
+
+/* ========== boot ========== */
+function showFallback(msg) {
+  if (msg) setStatus(msg);
+  $("fallback").classList.add("on");
+  $("remoteMain").classList.remove("on");
+}
+
+(async function boot() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const src = params.get("src");
+  if (!src) { showFallback(); return; }
+
+  const ref = parseSource(src);
+  if (!ref) {
+    showFallback();
+    $("fallback").innerHTML = "That link doesn't look valid. " +
+      '<br><br><a href="./">← Back to Gleichtakt</a>';
+    return;
+  }
+
+  S.name = (params.get("name") || "").trim() || "Remote";
+  S.ref = ref;
+  S.provider = ref.provider;
+
+  $("remoteMain").classList.add("on");
+  setTitle("Connecting…");
+
+  try {
+    await loadMetadata(ref);
+    setTitle(S.files[0] ? S.files[0].name : "Gleichtakt");
+    renderNav();
+  } catch {
+    setTitle("Gleichtakt");
+  }
+
+  try {
+    S.room = await computeRoomKey(ref);
+  } catch (err) {
+    showFallback();
+    $("fallback").innerHTML = "Couldn't set up the room (" + err.message + "). " +
+      "This page needs a secure connection (https://, or localhost) to work — " +
+      "a plain http:// address on your local network won't. " +
+      '<br><br><a href="./">← Back to Gleichtakt</a>';
+    return;
+  }
+
+  wireRemote(HeadlessPlayer());
+  connect(handle, { onOpen: () => setConnected(true), onClose: () => setConnected(false) });
+})();
+</script>
+</body>
+</html>
