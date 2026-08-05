@@ -318,9 +318,28 @@ function makeSquelch() {
 /* ========== PLAYER ADAPTERS ========== */
 
 /* ---- HTML5 (used for pixeldrain and direct video URLs) ---- */
+function nativeHlsSupport(el) {
+  return el.canPlayType("application/vnd.apple.mpegurl") || el.canPlayType("application/x-mpegURL");
+}
+
+let hlsLibPromise = null;
+function loadHlsLib() {
+  if (hlsLibPromise) return hlsLibPromise;
+  hlsLibPromise = new Promise((resolve, reject) => {
+    if (window.Hls) return resolve(window.Hls);
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js";
+    s.onload = () => resolve(window.Hls);
+    s.onerror = () => reject(new Error("Failed to load hls.js"));
+    document.head.appendChild(s);
+  });
+  return hlsLibPromise;
+}
+
 function Html5Player(el) {
   const sq = makeSquelch();
   let lastSeekAt = 0, lastPlayAt = 0;
+  let hls = null;
   const api = {
     kind: "html5",
     onUserPlay(){}, onUserPause(){}, onUserSeek(){}, onStall(){}, onBlocked(){},
@@ -344,7 +363,26 @@ function Html5Player(el) {
     unblock() { el.muted = false; if (el.paused) api.play(); },
     pause() { if (!el.paused) { sq.arm("pause"); el.pause(); } },
     seek(t) { lastSeekAt = Date.now(); sq.arm("seek"); el.currentTime = Math.max(0, t); },
-    load(source) { sq.clear(); el.pause(); el.src = source.src; el.load(); },
+    load(source) {
+      sq.clear(); el.pause();
+      if (hls) { hls.destroy(); hls = null; }
+      if (!source.hls || nativeHlsSupport(el)) {
+        el.src = source.src; el.load();
+        return;
+      }
+      loadHlsLib().then((Hls) => {
+        if (!Hls || !Hls.isSupported()) { el.src = source.src; el.load(); return; }
+        hls = new Hls();
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (!data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+          else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else { hls.destroy(); hls = null; log("HLS-Stream ist abgebrochen (" + data.details + ")"); }
+        });
+        hls.loadSource(source.src);
+        hls.attachMedia(el);
+      }).catch((err) => log("HLS-Bibliothek konnte nicht geladen werden: " + err.message));
+    },
     whenReady(cb) { if (el.readyState >= 1) cb(); else el.addEventListener("loadedmetadata", cb, { once: true }); },
     correct(diff, expectedNow) {
       if (isConductor()) return;
@@ -659,6 +697,8 @@ function parseYouTube(u) {
   return null;
 }
 
+const isHlsUrl = (url) => /\.m3u8(\?|#|$)/i.test(url);
+
 /* NEW: Direct video URL – any URL that is not handled above */
 function parseDirect(u) {
   // Accept any valid URL as direct video source
@@ -681,7 +721,7 @@ const fileUrl = (fileId) => `${BASE}/api/pixeldrain/stream/${fileId}`;
 function sourceForItem(i) {
   const f = S.files[i];
   if (S.provider === "youtube") return { videoId: f.videoId };
-  if (S.provider === "direct") return { src: f.url };
+  if (S.provider === "direct") return { src: f.url, hls: isHlsUrl(f.url) };
   return { src: fileUrl(f.id) };
 }
 
